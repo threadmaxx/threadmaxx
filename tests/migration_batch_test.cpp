@@ -310,6 +310,64 @@ void test_setHealth_attach_batch() {
     engine.shutdown();
 }
 
+void test_duplicate_handle_in_run_no_corruption() {
+    // (7) AUDIT §1.2 — a run that contains a duplicate handle must NOT
+    // corrupt storage. Before the fix, `migrateBatch` double-inserted the
+    // repeated entity into the destination chunk and double-popped the
+    // source, leaving the entity in two rows with an incoherent slot. The
+    // batch path must now refuse (fall back to the idempotent per-cmd
+    // path) whenever a run repeats a handle.
+    constexpr std::uint32_t N = 20;
+    Config cfg;
+    cfg.initialEntityCapacity = N;
+    cfg.singleThreadedCommit  = true;
+    Engine engine(cfg);
+    SeedGame seed; seed.count = N;
+    engine.initialize(seed);
+    std::vector<EntityHandle> all(
+        engine.world().entities().begin(), engine.world().entities().end());
+
+    // Build a 17-long run: e0..e15 plus e0 again (dup inside the run,
+    // length >= kBatchMigrateThreshold = 16 so the batch path is armed).
+    std::vector<EntityHandle> targets;
+    for (std::size_t i = 0; i < 16; ++i) targets.push_back(all[i]);
+    targets.push_back(all[0]);  // the duplicate
+    engine.registerSystem(std::make_unique<AddTagSystem>(
+        std::move(targets), Component::StaticTag));
+    engine.step();
+
+    const World& w = engine.world();
+    // World cardinality unchanged.
+    CHECK_EQ(w.size(), static_cast<std::size_t>(N));
+    // e0..e15 carry the tag; e16..e19 do not.
+    for (std::size_t i = 0; i < 16; ++i)
+        CHECK(w.hasTag(all[i], Component::StaticTag));
+    for (std::size_t i = 16; i < N; ++i)
+        CHECK(!w.hasTag(all[i], Component::StaticTag));
+
+    // Storage integrity: every live handle appears in exactly one chunk
+    // row, chunk rows sum to N, and slot->(archetype,row) is coherent.
+    std::size_t totalRows = 0;
+    for (std::size_t ci = 0; ci < w.archetypeChunkCount(); ++ci) {
+        const auto& c = w.archetypeChunk(ci);
+        totalRows += c.entities.size();
+        for (std::size_t r = 0; r < c.entities.size(); ++r) {
+            for (std::size_t r2 = r + 1; r2 < c.entities.size(); ++r2)
+                CHECK(!(c.entities[r] == c.entities[r2]));  // no dup row
+            const auto loc = w.locate(c.entities[r]);
+            CHECK_EQ(loc.archetype, static_cast<std::uint32_t>(ci));
+            CHECK_EQ(loc.row, static_cast<std::uint32_t>(r));
+        }
+    }
+    CHECK_EQ(totalRows, static_cast<std::size_t>(N));
+    for (auto e : all) CHECK(w.alive(e));
+
+    // The batch must have been refused (dup detected) — the whole run
+    // fell back to the per-cmd path, so the batch counter stays zero.
+    CHECK_EQ(engine.lastCommitBreakdown().batchedMigrations, std::uint64_t{0});
+    engine.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -319,5 +377,6 @@ int main() {
     test_determinism_batch_vs_per_cmd();
     test_removeTag_batch_path();
     test_setHealth_attach_batch();
+    test_duplicate_handle_in_run_no_corruption();
     EXIT_WITH_RESULT();
 }

@@ -201,6 +201,13 @@ private:
     std::vector<std::uint32_t>                 batchDstRowsScratch_;
     std::vector<ArchetypeTable::BatchSwapEvent> batchSwapsScratch_;
 
+    // AUDIT §1.2 — duplicate-handle detection for the batch path. Keyed
+    // by source-chunk row (each live row holds exactly one entity, so a
+    // repeated handle in a run shows up as a repeated source row). Epoch
+    // stamped to avoid an O(rowCount) clear per batch.
+    std::vector<std::uint32_t>                 batchSeenRowStamp_;
+    std::uint32_t                              batchSeenEpoch_ = 0;
+
     std::mutex                reservationMtx_;
     std::vector<EntityHandle> reservedHandles_;
 

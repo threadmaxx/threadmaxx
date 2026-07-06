@@ -252,12 +252,33 @@ bool EntityStorage::setMaskAndMigrateBatch(
     // Walk the batch once: verify shared archetype + capture srcRows.
     // Scratch buffers are engine-owned (sim-thread serial) so the
     // steady state pays zero allocations after the first batch.
+    //
+    // AUDIT §1.2 — reject a run that contains a duplicate handle. The
+    // batch primitive (`migrateBatch`) inserts once and pops once per
+    // occurrence, so a repeated entity would be double-inserted into the
+    // destination and double-popped from the source (corrupting an
+    // innocent swapped-in row). Because every batched handle shares
+    // `srcArch` and each live row holds exactly one entity, a duplicate
+    // handle is exactly a duplicate source row. On detection we bail
+    // before touching any storage; the caller's per-cmd fallback is
+    // idempotent for the same sequence. Stamp vector is epoch-keyed to
+    // avoid an O(rowCount) clear each batch.
+    const std::size_t srcRowCount = chunks[srcArch].entities.size();
+    if (batchSeenRowStamp_.size() < srcRowCount)
+        batchSeenRowStamp_.resize(srcRowCount, 0);
+    if (++batchSeenEpoch_ == 0) {  // wrapped after 2^32 batches
+        std::fill(batchSeenRowStamp_.begin(), batchSeenRowStamp_.end(), 0);
+        batchSeenEpoch_ = 1;
+    }
+
     batchSrcRowsScratch_.clear();
     batchSrcRowsScratch_.reserve(handles.size());
     for (const auto h : handles) {
         if (!alive(h)) return false;
         const Slot& s = slots_[h.index];
         if (s.archetypeIndex != srcArch) return false;
+        if (batchSeenRowStamp_[s.row] == batchSeenEpoch_) return false;  // dup handle
+        batchSeenRowStamp_[s.row] = batchSeenEpoch_;
         batchSrcRowsScratch_.push_back(s.row);
     }
 
