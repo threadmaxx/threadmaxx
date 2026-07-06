@@ -52,13 +52,33 @@ public:
         for (auto c : cs) bits_ |= static_cast<std::uint64_t>(c);
     }
 
-    /// Universal set (all currently-allocated bits). Default for
-    /// `ISystem::reads()` / `writes()` — makes every pair of systems
-    /// conflict. Keep in sync with the @ref Component enum: bits 0..15
-    /// are allocated as of batch 5.
+    /// Universal set of the built-in **presence** bits (0..15). Use this
+    /// where the value describes per-entity component presence (spawn
+    /// masks, `componentMasks()`). Keep in sync with the @ref Component
+    /// enum: bits 0..15 are allocated as of batch 5.
+    ///
+    /// NOTE — for the **scheduling** role (`ISystem::reads()`/`writes()`)
+    /// prefer @ref allScheduling. `all()` excludes user-component bits
+    /// (16+), so a default-`all()` system would NOT conflict with a
+    /// system that declares a user-component write and the two could be
+    /// (unsoundly) co-scheduled into one wave. See AUDIT §1.4.
     static constexpr ComponentSet all() noexcept {
         ComponentSet s;
         s.bits_ = 0xFFFFull;  // bits 0..15 — keep in sync with Component
+        return s;
+    }
+
+    /// Universal set for the **scheduling** role — every bit, including
+    /// user-component bits (16+). This is the default for
+    /// `ISystem::reads()`/`writes()`: a system that doesn't declare its
+    /// footprint must conflict with EVERY other system (built-in AND
+    /// user-component) so the wave scheduler serializes it. Distinct
+    /// from @ref all (presence bits only): a presence mask of `~0` would
+    /// materialize every registered user column on spawn — the dual role
+    /// of `ComponentSet` collides exactly here (AUDIT §1.4).
+    static constexpr ComponentSet allScheduling() noexcept {
+        ComponentSet s;
+        s.bits_ = ~0ull;
         return s;
     }
     static constexpr ComponentSet none() noexcept { return ComponentSet{}; }

@@ -159,6 +159,33 @@ public:
     void update(threadmaxx::SystemContext&) override {}
 };
 
+// AUDIT §1.4 — a system with the DEFAULT footprint (no reads()/writes()
+// override → ComponentSet::allScheduling()) and a system that writes a
+// user-component bit (>=16). The default system must conflict with the
+// user writer and be pushed into a separate wave; with the old
+// `all() == 0xFFFF` default it would have failed to intersect the user
+// bit and the two could be co-scheduled unsoundly.
+struct UserPayload { int x = 0; };
+
+class DefaultFootprintSystem : public threadmaxx::ISystem {
+public:
+    const char* name() const noexcept override { return "default-footprint"; }
+    void update(threadmaxx::SystemContext&) override {}
+};
+
+class UserBitWriter : public threadmaxx::ISystem {
+public:
+    threadmaxx::UserComponentId id{};
+    const char* name() const noexcept override { return "user-bit-writer"; }
+    threadmaxx::ComponentSet writes() const noexcept override {
+        return threadmaxx::ComponentSet{id.componentBit()};
+    }
+    threadmaxx::ComponentSet reads() const noexcept override {
+        return threadmaxx::ComponentSet::none();
+    }
+    void update(threadmaxx::SystemContext&) override {}
+};
+
 } // namespace
 
 int main() {
@@ -304,6 +331,31 @@ int main() {
             std::lock_guard<std::mutex> lk(probePtr->mtx);
             CHECK_EQ(probePtr->chunkSizes.size(), std::size_t{16});
         }
+        engine.shutdown();
+    }
+
+    // ---- Test 6 (AUDIT §1.4): a default-footprint system must conflict
+    //              with a user-component writer and NOT share its wave.
+    {
+        Config cfg;
+        cfg.sleepToPace = false;
+        cfg.workerCount = 2;
+        Engine engine(cfg);
+        EmptyGame game;
+        CHECK(engine.initialize(game));
+        const auto uid = engine.registerUserComponent<UserPayload>();
+        CHECK(uid.valid());  // user bit >= 16, outside all()'s 0..15
+        auto writer = std::make_unique<UserBitWriter>();
+        writer->id = uid;
+        engine.registerSystem(std::make_unique<DefaultFootprintSystem>());
+        engine.registerSystem(std::move(writer));
+        const auto snap = engine.taskGraphSnapshot();
+        CHECK_EQ(snap.size(), std::size_t{2});
+        CHECK_EQ(snap[0].wave, std::size_t{0});
+        // The heart of the fix: the default system's writes() now covers
+        // the user bit, so the writer is a conflicting successor and
+        // lands in a later wave rather than sharing wave 0.
+        CHECK(snap[1].wave != snap[0].wave);
         engine.shutdown();
     }
 

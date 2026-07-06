@@ -241,16 +241,21 @@ public:
     virtual void buildRenderFrame(RenderFrameBuilder& /*builder*/) {}
 
     /// Read set the engine consults when deciding which systems can run
-    /// concurrently within a wave. Default: `ComponentSet::all()` —
-    /// every pair of systems conflicts, forcing strict registration-
-    /// order serial. Override to enable parallel scheduling.
-    virtual ComponentSet reads()  const noexcept { return ComponentSet::all(); }
+    /// concurrently within a wave. Default: `ComponentSet::allScheduling()`
+    /// — every bit including user-component bits (16+), so every pair of
+    /// systems conflicts, forcing strict registration-order serial.
+    /// Override to enable parallel scheduling. (Using `allScheduling()`
+    /// rather than `all()` is load-bearing: `all()` covers only the
+    /// built-in presence bits 0..15, so a default system would fail to
+    /// conflict with a user-component writer and could be unsoundly
+    /// co-scheduled — AUDIT §1.4.)
+    virtual ComponentSet reads()  const noexcept { return ComponentSet::allScheduling(); }
 
     /// Write set; see @ref reads. Two systems S1 and S2 conflict iff
     /// `S1.writes ∩ S2.writes ≠ ∅` OR
     /// `S1.writes ∩ S2.reads  ≠ ∅` OR
     /// `S1.reads  ∩ S2.writes ≠ ∅`.
-    virtual ComponentSet writes() const noexcept { return ComponentSet::all(); }
+    virtual ComponentSet writes() const noexcept { return ComponentSet::allScheduling(); }
 
     /// §3.4 batch 11 — tags this system *consumes*. Each tag becomes
     /// a directed edge "this-system runs after every system whose
