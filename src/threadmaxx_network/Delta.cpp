@@ -106,9 +106,17 @@ bool DeltaDecoder::feed(std::span<const std::byte> payload,
     if (base != baselineTick_) return false;
 
     const std::uint64_t changed = r.readVarUInt();
+    // AUDIT §10.1 / S1 — reject a hostile "changed" count before the
+    // loop. Each iteration consumes at least a 64-bit id plus a varuint
+    // length (>= 9 bytes), so a count exceeding the bytes present is
+    // malformed — drop the packet instead of spinning up to 2^64 times.
+    if (changed > r.remainingBytes()) return false;
     for (std::uint64_t i = 0; i < changed; ++i) {
         NetEntityId id{r.readBits(64)};
         const std::uint64_t sz = r.readVarUInt();
+        // Bound the per-entity blob against bytes actually present
+        // before allocating — the core of the remote-DoS fix.
+        if (sz > r.remainingBytes()) return false;
         std::vector<std::byte> bytes(sz);
         r.readBytes(std::span<std::byte>{bytes.data(), bytes.size()});
 
@@ -125,6 +133,9 @@ bool DeltaDecoder::feed(std::span<const std::byte> payload,
     }
 
     const std::uint64_t despawned = r.readVarUInt();
+    // Each despawn entry is a 64-bit id (8 bytes); a count beyond the
+    // remaining bytes is malformed (AUDIT §10.1 / S1).
+    if (despawned > r.remainingBytes()) return false;
     for (std::uint64_t i = 0; i < despawned; ++i) {
         NetEntityId id{r.readBits(64)};
         auto it = index_.find(id.value);

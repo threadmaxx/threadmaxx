@@ -173,6 +173,19 @@ public:
     /// @brief Current cursor byte offset.
     std::size_t bytePos() const noexcept { return bytePos_; }
 
+    /// @brief Whole bytes still available from a byte-aligned cursor.
+    ///
+    /// AUDIT §10.1 / S1 — decoders MUST validate an attacker-supplied
+    /// length/count against this BEFORE allocating (`vector(n)` /
+    /// `resize(n)`) or looping, so a hostile packet can't drive an
+    /// unbounded allocation. A partially-consumed current byte is not
+    /// counted (the next byte-aligned read skips it), so this is a safe
+    /// upper bound on what a subsequent @ref readBytes can deliver.
+    std::size_t remainingBytes() const noexcept {
+        const std::size_t pos = bytePos_ + (bitPos_ != 0 ? 1u : 0u);
+        return pos < data_.size() ? data_.size() - pos : 0u;
+    }
+
     void alignToByte() noexcept {
         if (bitPos_ != 0) {
             bitPos_ = 0;

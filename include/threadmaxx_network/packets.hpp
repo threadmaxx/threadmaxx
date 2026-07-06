@@ -116,6 +116,11 @@ inline std::optional<InputPayload> readInput(BitReader& r) {
     p.tick.value = static_cast<std::uint32_t>(r.readBits(32));
     const auto sz = r.readVarUInt();
     if (r.exhausted()) return std::nullopt;
+    // AUDIT §10.1 / S1 — bound the declared length against the bytes
+    // actually present BEFORE resizing. The post-read `got != sz` check
+    // below rejects a truncated payload, but only AFTER `resize(sz)` has
+    // already allocated — a hostile `sz` (e.g. 2^40) would OOM first.
+    if (sz > r.remainingBytes()) return std::nullopt;
     p.bytes.resize(sz);
     const auto got = r.readBytes(
         std::span<std::byte>{p.bytes.data(), p.bytes.size()});

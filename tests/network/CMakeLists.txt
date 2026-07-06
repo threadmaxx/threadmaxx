@@ -17,6 +17,7 @@ set(THREADMAXX_NETWORK_TESTS
     test_network_snapshot_roundtrip
     test_network_snapshot_oversize
     test_network_snapshot_schema
+    test_network_decoder_malicious_length
     test_network_delta_smoke
     test_network_delta_correctness
     test_network_delta_under_loss
@@ -50,4 +51,8 @@ foreach(test ${THREADMAXX_NETWORK_TESTS})
             -Wall -Wextra -Wpedantic -Wshadow)
     endif()
     add_test(NAME network.${test} COMMAND ${test})
+    # AUDIT §7.2 — wall-clock ceiling so a remote-DoS / hang regression
+    # (e.g. the §10.1 unbounded-length decoders) fails instead of
+    # hanging ctest forever.
+    set_tests_properties(network.${test} PROPERTIES TIMEOUT 120)
 endforeach()

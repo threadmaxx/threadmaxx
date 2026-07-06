@@ -116,10 +116,25 @@ bool SnapshotDecoder::feed(std::span<const std::byte> payload,
     const TickId tick{static_cast<std::uint32_t>(br.readBits(32))};
     (void)br.readBits(32); // snapshotId — already known
     const std::uint64_t entityCount = br.readVarUInt();
+    // AUDIT §10.1 / S1 — reject a hostile entity count before looping.
+    // Each iteration consumes at least a 64-bit id plus a varuint length
+    // (>= 9 bytes), so a count exceeding the remaining bytes is
+    // impossible in a well-formed stream — drop the malformed snapshot
+    // instead of spinning up to 2^64 iterations.
+    if (entityCount > br.remainingBytes()) {
+        partials_.erase(snapshotId);
+        return false;
+    }
     for (std::uint64_t i = 0; i < entityCount; ++i) {
         NetEntityId nid{};
         nid.value = br.readBits(64);
         const std::uint64_t dataSize = br.readVarUInt();
+        // Bound the per-entity blob against the bytes actually present
+        // before allocating — the core of the remote-DoS fix.
+        if (dataSize > br.remainingBytes()) {
+            partials_.erase(snapshotId);
+            return false;
+        }
         std::vector<std::byte> sub(dataSize);
         br.readBytes(std::span<std::byte>{sub.data(), sub.size()});
         BitReader sub_r{std::span<const std::byte>{sub.data(), sub.size()}};
