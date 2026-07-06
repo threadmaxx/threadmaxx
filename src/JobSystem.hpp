@@ -49,6 +49,18 @@ public:
     // Block until every submitted job has finished. Safe to call again.
     void waitIdle();
 
+    // AUDIT §1.1 / D2 — help-first join. Steal one pending job from any
+    // worker's queue and run it (with full outstanding/doneCv
+    // bookkeeping), then return true. Returns false if no job was
+    // available to steal. Callable from ANY thread — the sim thread or a
+    // worker blocked on a `JobLatch`. This is what makes nested
+    // `parallelFor` and waves wider than the worker pool deadlock-proof:
+    // a thread that would otherwise park on a latch instead drains the
+    // pool, so queued sub-jobs can never be stranded behind blocked
+    // executors. Also reclaims the sim thread during an ordinary
+    // `parallelFor` wait (it helps instead of idling).
+    bool helpOnce() noexcept;
+
     std::uint32_t workerCount() const noexcept {
         return static_cast<std::uint32_t>(workers_.size());
     }
@@ -105,6 +117,12 @@ private:
     // try_lock to avoid blocking on producers and skips queues that are
     // currently being pushed to.
     JobFn trySteal(std::uint32_t selfIdx) noexcept;
+    // Run one job with the shared bookkeeping (duration histogram —
+    // recorded only when @p self is non-null — plus the outstanding
+    // decrement and doneCv notify on the final job). Shared by
+    // `workerLoop` (self = the owning worker) and `helpOnce`
+    // (self = nullptr, since the caller may be the sim thread).
+    void runJobBookkept(JobFn& job, Worker* self) noexcept;
 
     std::vector<std::unique_ptr<Worker>> workers_;
 

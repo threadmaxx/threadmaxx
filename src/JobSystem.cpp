@@ -121,6 +121,61 @@ void JobSystem::waitIdle() {
     });
 }
 
+void JobSystem::runJobBookkept(JobFn& job, Worker* self) noexcept {
+    const auto t0 = std::chrono::steady_clock::now();
+    job();
+    const auto t1 = std::chrono::steady_clock::now();
+    if (self) {
+        self->histogram[binFor(t1 - t0)].fetch_add(1, std::memory_order_relaxed);
+    }
+    if (outstanding_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        // Last in-flight job for the batch. Acquiring doneMtx_ here
+        // synchronizes with waitIdle's predicate check.
+        std::lock_guard<std::mutex> lk(doneMtx_);
+        doneCv_.notify_all();
+    }
+}
+
+bool JobSystem::helpOnce() noexcept {
+    const std::uint32_t n = static_cast<std::uint32_t>(workers_.size());
+    if (n == 0) return false;
+    // Scan ALL worker queues (the caller may be the sim thread, which
+    // owns no queue, or a worker whose own queue holds the stranded
+    // sub-jobs — so unlike `trySteal` we must not skip any index).
+    // Start from a rotating offset to spread contention.
+    const std::uint32_t start =
+        pushCounter_.fetch_add(1, std::memory_order_relaxed) % n;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        auto& victim = *workers_[(start + i) % n];
+        if (!victim.mtx.try_lock()) continue;
+        JobFn job;
+        {
+            std::lock_guard<std::mutex> lk(victim.mtx, std::adopt_lock);
+            // Steal from the back (newest) in priority order — same
+            // contention pattern as `trySteal` (the owner pops front).
+            for (std::size_t pri = 0; pri < kJobPriorityLevels; ++pri) {
+                auto& q = victim.queues[pri];
+                if (q.empty()) continue;
+                job = std::move(q.back());
+                q.pop_back();
+                break;
+            }
+        }
+        if (job) {
+            // Attribute the steal + duration to the victim worker so the
+            // aggregate stats invariants hold (ownPops + stolenJobs ==
+            // totalJobs, and the histogram total == totalJobs) even
+            // though a non-worker thread ran the job. Counters are
+            // atomic, so writing another worker's field here is race-free
+            // (relaxed is sufficient — see the Worker struct comment).
+            victim.stolenJobs.fetch_add(1, std::memory_order_relaxed);
+            runJobBookkept(job, &victim);
+            return true;
+        }
+    }
+    return false;
+}
+
 JobSystem::JobFn JobSystem::trySteal(std::uint32_t selfIdx) noexcept {
     const std::uint32_t n = static_cast<std::uint32_t>(workers_.size());
     // Visit siblings in rotation. try_lock skips victims whose producer is
@@ -215,18 +270,7 @@ void JobSystem::workerLoop(std::uint32_t selfIdx) {
 
         if (fromOwn) self.ownPops.fetch_add(1, std::memory_order_relaxed);
 
-        if (job) {
-            const auto t0 = std::chrono::steady_clock::now();
-            job();
-            const auto t1 = std::chrono::steady_clock::now();
-            self.histogram[binFor(t1 - t0)].fetch_add(1, std::memory_order_relaxed);
-            if (outstanding_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                // Last in-flight job for the batch. Acquiring doneMtx_
-                // here synchronizes with waitIdle's predicate check.
-                std::lock_guard<std::mutex> lk(doneMtx_);
-                doneCv_.notify_all();
-            }
-        }
+        if (job) runJobBookkept(job, &self);
     }
 }
 

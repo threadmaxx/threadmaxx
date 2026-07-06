@@ -65,6 +65,7 @@ set(THREADMAXX_TESTS
     commit_hash_test
     sharded_commit_test
     migration_batch_test
+    wave_nested_parallelism_deadlock_test
     command_buffer_routing_test
     pass_c_split_test
     workload_aware_commit_test
@@ -131,6 +132,12 @@ foreach(test ${THREADMAXX_TESTS})
             -Wall -Wextra -Wpedantic -Wshadow)
     endif()
     add_test(NAME ${test} COMMAND ${test})
+    # AUDIT §7.2 — every test gets a wall-clock ceiling so a liveness
+    # regression (e.g. the §1.1 wave-dispatch deadlock class) FAILS the
+    # run instead of hanging ctest forever. 120 s is generous headroom
+    # over the slowest correctness test (~30 s); the opt-in long soak is
+    # registered separately and is intentionally not on this list.
+    set_tests_properties(${test} PROPERTIES TIMEOUT 120)
 endforeach()
 
 # §3.8 batch 32 — 10k-tick concurrency soak. NOT registered with

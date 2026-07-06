@@ -146,6 +146,29 @@ public:
         cv_.wait(lk, [this] { return count_ == 0; });
     }
 
+    // AUDIT §1.1 / D2 — help-first join. A thread blocked here drains
+    // the job pool instead of parking, so it always makes global
+    // progress: nested `parallelFor` and waves wider than the worker
+    // count can no longer strand queued sub-jobs behind blocked
+    // executors (the confirmed deadlock class), and the otherwise-idle
+    // waiter (the sim thread during a `parallelFor`) does useful work.
+    // When no job is stealable this instant, the remaining latched jobs
+    // are already in flight on other threads and finish quickly, so a
+    // yield-spin is the right wait — parking would re-introduce the
+    // stranding hazard. Falls back to the plain spin+CV `wait()` when no
+    // pool is supplied.
+    void wait(JobSystem* pool) noexcept {
+        if (!pool) { wait(); return; }
+        while (!done_.load(std::memory_order_acquire)) {
+            if (!pool->helpOnce()) std::this_thread::yield();
+        }
+        // Synchronize with the final `count_down`'s lock_guard release
+        // (see the spin path in `wait()` for the full rationale) so a
+        // stack-allocated latch's destructor can't race a worker still
+        // inside `count_down`.
+        std::lock_guard<std::mutex> lk(mtx_);
+    }
+
 private:
     // count_ is mutex-protected (not atomic). The spin path reads
     // done_ instead, which is atomic and release-stored when count_
@@ -641,7 +664,7 @@ void SystemContextImpl::parallelFor(std::uint32_t count,
     const std::uint32_t depth = engine_.jobs().outstanding();
     if (depth > peakQueueDepth_) peakQueueDepth_ = depth;
     const auto waitStart = std::chrono::steady_clock::now();
-    done.wait();
+    done.wait(&engine_.jobs());  // AUDIT §1.1 / D2 — help-first join
     waitSeconds_ += std::chrono::duration<double>(
         std::chrono::steady_clock::now() - waitStart).count();
 }
@@ -689,7 +712,7 @@ void SystemContextImpl::parallelFor(std::uint32_t count,
     const std::uint32_t depth = engine_.jobs().outstanding();
     if (depth > peakQueueDepth_) peakQueueDepth_ = depth;
     const auto waitStart = std::chrono::steady_clock::now();
-    done.wait();
+    done.wait(&engine_.jobs());  // AUDIT §1.1 / D2 — help-first join
     waitSeconds_ += std::chrono::duration<double>(
         std::chrono::steady_clock::now() - waitStart).count();
 }
@@ -2261,7 +2284,7 @@ void EngineImpl::commitBuffersSharded(std::vector<CommandBuffer>& buffers) {
             }
         }
         const auto bdWaitStart = bdClock::now();
-        done.wait();
+        done.wait(jobs_.get());  // AUDIT §1.1 / D2 — help-first join
         commitBreakdown_.nsLatchWait += bdElapsedNs(bdWaitStart, bdClock::now());
     }
     const auto bdCEnd = bdClock::now();
@@ -2313,7 +2336,7 @@ std::uint64_t EngineImpl::finalizeCommitHash() {
                 done.count_down();
             });
         }
-        done.wait();
+        done.wait(jobs_.get());  // AUDIT §1.1 / D2 — help-first join
     } else {
         for (std::uint32_t idx : dirty) {
             auto& c = chunks[idx];
@@ -2659,7 +2682,7 @@ void EngineImpl::step() {
                 });
             }
             runIndex(wave.size() - 1);
-            waveDone.wait();
+            waveDone.wait(jobs_.get());  // AUDIT §1.1 / D2 — help-first join
         }
 
         // Emit SystemSkipped events for any skipped slot. Drained at the
