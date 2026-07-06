@@ -66,6 +66,7 @@ set(THREADMAXX_TESTS
     sharded_commit_test
     migration_batch_test
     wave_nested_parallelism_deadlock_test
+    reserve_capacity_stress_test
     command_buffer_routing_test
     pass_c_split_test
     workload_aware_commit_test

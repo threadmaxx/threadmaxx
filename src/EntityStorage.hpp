@@ -5,8 +5,10 @@
 #include "threadmaxx/Handles.hpp"
 
 #include <atomic>
+#include <cassert>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <vector>
@@ -182,15 +184,120 @@ private:
     /// Per-slot record. The post-refactor location is (archetype, row);
     /// `generation` and `alive` keep their pre-refactor semantics so
     /// handle validation continues to work unchanged.
+    ///
+    /// AUDIT §1.3 — `generation` and `alive` are the only fields read
+    /// LOCKLESSLY by worker threads (`alive()` / `locate()` / `tryGet*`
+    /// / the S8 record-time locator hook) while a concurrent
+    /// `reserveHandle` (holding `reservationMtx_`) may be recycling the
+    /// same slot index behind a stale handle. Making them atomic
+    /// (relaxed) removes that data race — a racing reader observes a
+    /// coherent old-or-new value, and either way a stale handle
+    /// correctly resolves to "not alive". `archetypeIndex` / `row` /
+    /// `reserved` are only written during the single-threaded commit
+    /// phase or under the reservation mutex on slots no live command
+    /// references, so they stay plain.
     struct Slot {
-        std::uint32_t archetypeIndex = std::numeric_limits<std::uint32_t>::max();
-        std::uint32_t row            = std::numeric_limits<std::uint32_t>::max();
-        std::uint32_t generation     = 0;
-        bool          alive          = false;
-        bool          reserved       = false;
+        std::uint32_t              archetypeIndex = std::numeric_limits<std::uint32_t>::max();
+        std::uint32_t              row            = std::numeric_limits<std::uint32_t>::max();
+        std::atomic<std::uint32_t> generation     {0};
+        std::atomic<bool>          alive          {false};
+        bool                       reserved       {false};
+
+        Slot() noexcept = default;
+
+        // Relaxed accessors for the lockless-read fields. Writers are
+        // always serialized (single-threaded commit, or reservationMtx_),
+        // so the read-modify-write in bumpGeneration races no other
+        // writer; relaxed atomics only exclude the concurrent-reader race.
+        std::uint32_t gen()     const noexcept { return generation.load(std::memory_order_relaxed); }
+        bool          isAlive() const noexcept { return alive.load(std::memory_order_relaxed); }
+        void          setAlive(bool a) noexcept { alive.store(a, std::memory_order_relaxed); }
+        // Bump generation, wrapping 0 -> 1 so a wrapped slot never reads
+        // as generation 0 (which `alive()` treats as never-valid). Also
+        // covers the AUDIT §1.12 wrap-to-1 note.
+        std::uint32_t bumpGeneration() noexcept {
+            std::uint32_t g = generation.load(std::memory_order_relaxed);
+            g = (g == 0) ? 1u : g + 1u;
+            generation.store(g, std::memory_order_relaxed);
+            return g;
+        }
     };
 
-    std::vector<Slot>          slots_;
+    // AUDIT §1.3 — growth-stable, lockless-read slot storage.
+    //
+    // `reserveHandle` / `reserveHandles` (worker-callable, under
+    // `reservationMtx_`) append slots while OTHER workers read the store
+    // WITHOUT the mutex (`alive` / `locate` / `tryGet*` / the S8
+    // record-time locator hook). Neither `std::vector` (reallocates the
+    // element array) nor `std::deque` (reallocates its node-map and
+    // mutates the size iterators, both read locklessly) is safe here.
+    //
+    // `SlotStore` is a segmented page table: a FIXED directory of atomic
+    // page pointers, each pointing at a fixed-size heap page of Slots.
+    // Appending allocates a new page and publishes its pointer with
+    // release; the directory itself never reallocates, and pages never
+    // move, so a concurrent reader that observes `sizeAtomic() > i`
+    // (acquire) can index `[i]` with no data race. Writer-side appends
+    // are still serialized by the caller (commit phase or
+    // `reservationMtx_`).
+    class SlotStore {
+    public:
+        static constexpr std::size_t kPageSize = 1024;
+        static constexpr std::size_t kMaxPages = 16384;  // 16.7M slot cap
+
+        SlotStore()
+            : dir_(std::make_unique<std::atomic<Slot*>[]>(kMaxPages)) {
+            for (std::size_t i = 0; i < kMaxPages; ++i)
+                dir_[i].store(nullptr, std::memory_order_relaxed);
+        }
+        ~SlotStore() {
+            for (std::size_t i = 0; i < kMaxPages; ++i)
+                delete[] dir_[i].load(std::memory_order_relaxed);
+        }
+        SlotStore(const SlotStore&)            = delete;
+        SlotStore& operator=(const SlotStore&) = delete;
+
+        // Exact count — writer context (single-threaded / mutex-held).
+        std::size_t size() const noexcept { return count_; }
+        // Published count for lockless readers; pair with `[]` below.
+        std::size_t sizeAtomic() const noexcept {
+            return countAtomic_.load(std::memory_order_acquire);
+        }
+
+        Slot& operator[](std::size_t i) noexcept {
+            return dir_[i / kPageSize].load(std::memory_order_acquire)
+                   [i % kPageSize];
+        }
+        const Slot& operator[](std::size_t i) const noexcept {
+            return dir_[i / kPageSize].load(std::memory_order_acquire)
+                   [i % kPageSize];
+        }
+
+        // Append one default-constructed slot; returns its index. Writer
+        // context only (append serialized by the caller).
+        std::uint32_t emplaceBack() {
+            const std::size_t i    = count_;
+            const std::size_t page = i / kPageSize;
+            assert(page < kMaxPages && "SlotStore: exceeded kMaxPages slot cap");
+            if (dir_[page].load(std::memory_order_relaxed) == nullptr) {
+                // New page — publish AFTER construction so a reader that
+                // later sees the bumped count also sees the page.
+                dir_[page].store(new Slot[kPageSize], std::memory_order_release);
+            }
+            ++count_;
+            // Release so a reader's acquire on `sizeAtomic()` synchronizes
+            // with (and thus observes) the page publication above.
+            countAtomic_.store(count_, std::memory_order_release);
+            return static_cast<std::uint32_t>(i);
+        }
+
+    private:
+        std::unique_ptr<std::atomic<Slot*>[]> dir_;
+        std::size_t                           count_ = 0;
+        std::atomic<std::size_t>              countAtomic_{0};
+    };
+
+    SlotStore                  slots_;
     std::vector<std::uint32_t> freeSlots_;
 
     // SHARDED_OPTIMISATION.md S6 — Scratch reused across calls of

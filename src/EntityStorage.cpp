@@ -29,12 +29,12 @@ constexpr std::uint32_t kInvalidIndex = std::numeric_limits<std::uint32_t>::max(
 } // namespace
 
 EntityStorage::EntityStorage(std::uint32_t initialCapacity) {
-    slots_.reserve(initialCapacity);
+    // slots_ is a std::deque (growth-stable, AUDIT §1.3) — no reserve();
+    // it chunk-allocates and never moves existing elements.
     table_.reserveFirstChunk(initialCapacity);
 }
 
 void EntityStorage::reserve(std::size_t n) {
-    slots_.reserve(n);
     table_.reserveFirstChunk(n);
 }
 
@@ -56,15 +56,14 @@ EntityHandle EntityStorage::spawn(const Transform& t,
         slotIdx = freeSlots_.back();
         freeSlots_.pop_back();
     } else {
-        slotIdx = static_cast<std::uint32_t>(slots_.size());
-        slots_.emplace_back();
+        slotIdx = slots_.emplaceBack();
     }
 
     Slot& slot = slots_[slotIdx];
-    slot.generation = (slot.generation == 0) ? 1u : slot.generation + 1u;
-    slot.alive = true;
+    const std::uint32_t gen = slot.bumpGeneration();
+    slot.setAlive(true);
     const std::uint32_t archIdx = table_.getOrCreateArchetype(initialMask);
-    const EntityHandle h{slotIdx, slot.generation};
+    const EntityHandle h{slotIdx, gen};
     const std::uint32_t row = table_.insert(archIdx, h, slotIdx,
         t, v, r, u, a, p, hp, fac, anim, phys, nav, bv);
     slot.archetypeIndex = archIdx;
@@ -80,16 +79,15 @@ EntityHandle EntityStorage::reserveHandle() {
         slotIdx = freeSlots_.back();
         freeSlots_.pop_back();
     } else {
-        slotIdx = static_cast<std::uint32_t>(slots_.size());
-        slots_.emplace_back();
+        slotIdx = slots_.emplaceBack();
     }
     Slot& slot = slots_[slotIdx];
-    slot.generation = (slot.generation == 0) ? 1u : slot.generation + 1u;
+    const std::uint32_t gen = slot.bumpGeneration();
     slot.reserved   = true;
-    slot.alive      = false;
+    slot.setAlive(false);
     slot.archetypeIndex = kInvalidIndex;
     slot.row            = kInvalidIndex;
-    const EntityHandle h{slotIdx, slot.generation};
+    const EntityHandle h{slotIdx, gen};
     reservedHandles_.push_back(h);
     return h;
 }
@@ -106,16 +104,15 @@ void EntityStorage::reserveHandles(std::uint32_t count,
             slotIdx = freeSlots_.back();
             freeSlots_.pop_back();
         } else {
-            slotIdx = static_cast<std::uint32_t>(slots_.size());
-            slots_.emplace_back();
+            slotIdx = slots_.emplaceBack();
         }
         Slot& slot = slots_[slotIdx];
-        slot.generation = (slot.generation == 0) ? 1u : slot.generation + 1u;
+        const std::uint32_t gen = slot.bumpGeneration();
         slot.reserved   = true;
-        slot.alive      = false;
+        slot.setAlive(false);
         slot.archetypeIndex = kInvalidIndex;
         slot.row            = kInvalidIndex;
-        const EntityHandle h{slotIdx, slot.generation};
+        const EntityHandle h{slotIdx, gen};
         reservedHandles_.push_back(h);
         out[i] = h;
     }
@@ -135,14 +132,14 @@ bool EntityStorage::materializeReserved(EntityHandle h,
                                         const NavAgentRef& nav,
                                         const BoundingVolume& bv,
                                         ComponentSet initialMask) {
-    if (h.index >= slots_.size()) return false;
+    if (h.index >= slots_.sizeAtomic()) return false;
     Slot& slot = slots_[h.index];
-    if (!slot.reserved || slot.generation != h.generation || h.generation == 0) {
+    if (!slot.reserved || slot.gen() != h.generation || h.generation == 0) {
         return false;
     }
 
     slot.reserved   = false;
-    slot.alive      = true;
+    slot.setAlive(true);
     const std::uint32_t archIdx = table_.getOrCreateArchetype(initialMask);
     const std::uint32_t row = table_.insert(archIdx, h, h.index,
         t, v, r, u, a, p, hp, fac, anim, phys, nav, bv);
@@ -159,9 +156,9 @@ void EntityStorage::discardAllReservations() noexcept {
     std::lock_guard<std::mutex> lk(reservationMtx_);
     for (auto h : reservedHandles_) {
         Slot& slot = slots_[h.index];
-        slot.generation++;
+        slot.bumpGeneration();
         slot.reserved   = false;
-        slot.alive      = false;
+        slot.setAlive(false);
         slot.archetypeIndex = kInvalidIndex;
         slot.row            = kInvalidIndex;
         freeSlots_.push_back(h.index);
@@ -178,7 +175,7 @@ bool EntityStorage::destroy(EntityHandle h) noexcept {
     if (swapped != kInvalidIndex) {
         slots_[swapped].row = row;
     }
-    slot.alive = false;
+    slot.setAlive(false);
     slot.archetypeIndex = kInvalidIndex;
     slot.row            = kInvalidIndex;
     freeSlots_.push_back(h.index);
@@ -187,9 +184,9 @@ bool EntityStorage::destroy(EntityHandle h) noexcept {
 }
 
 bool EntityStorage::alive(EntityHandle h) const noexcept {
-    if (h.index >= slots_.size()) return false;
+    if (h.index >= slots_.sizeAtomic()) return false;
     const Slot& slot = slots_[h.index];
-    return slot.alive && slot.generation == h.generation && h.generation != 0;
+    return slot.isAlive() && slot.gen() == h.generation && h.generation != 0;
 }
 
 EntityStorage::Location EntityStorage::locate(EntityHandle h) const noexcept {
