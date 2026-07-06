@@ -39,12 +39,22 @@ struct ResourceRegistry::Impl {
 
     // Caller must hold mtx. Frees the slot, bumps generation, returns
     // it to the free list. Used by removeRaw_ and the refcount drop path.
-    void freeSlotLocked_(Bucket& bucket, std::uint32_t idx) {
+    //
+    // AUDIT §1.5 — the resource's destructor must NOT run under `mtx`: a
+    // resource whose dtor touches the registry (e.g. it holds a
+    // ResourceHandle<T> to a dependent resource and drops the last ref
+    // on destruction) would re-lock the non-recursive mutex and
+    // self-deadlock. So instead of `reset()`ing here, we MOVE the
+    // shared_ptr into `dyingOut`, a local the caller declares BEFORE its
+    // lock_guard — it therefore destructs after the lock releases, and
+    // the dtor runs unlocked.
+    void freeSlotLocked_(Bucket& bucket, std::uint32_t idx,
+                         std::shared_ptr<void>& dyingOut) {
         auto& slot = bucket.slots[idx];
         slot.alive      = false;
         slot.refCounted = false;
         slot.refCount   = 0;
-        slot.value.reset();
+        dyingOut = std::move(slot.value);
         bucket.freeSlots.push_back(idx);
         bucket.aliveCount--;
     }
@@ -120,6 +130,9 @@ bool ResourceRegistry::removeRaw_(std::type_index type,
                                   std::uint32_t index,
                                   std::uint32_t generation) noexcept {
     if (generation == 0) return false;
+    // Declared before the lock so the resource dtor runs unlocked — see
+    // freeSlotLocked_ (AUDIT §1.5).
+    std::shared_ptr<void> dying;
     std::lock_guard<std::mutex> lk(impl_->mtx);
     const auto it = impl_->buckets.find(type);
     if (it == impl_->buckets.end()) return false;
@@ -128,7 +141,7 @@ bool ResourceRegistry::removeRaw_(std::type_index type,
     auto& slot = bucket.slots[index];
     if (!slot.alive || slot.generation != generation) return false;
 
-    impl_->freeSlotLocked_(bucket, index);
+    impl_->freeSlotLocked_(bucket, index, dying);
     return true;
 }
 
@@ -150,6 +163,9 @@ bool ResourceRegistry::retainRaw_(std::type_index type,
 void ResourceRegistry::releaseRaw_(std::type_index type,
                                    std::uint32_t index,
                                    std::uint32_t generation) noexcept {
+    // Declared before the lock so the resource dtor runs unlocked — see
+    // freeSlotLocked_ (AUDIT §1.5).
+    std::shared_ptr<void> dying;
     std::lock_guard<std::mutex> lk(impl_->mtx);
     const auto it = impl_->buckets.find(type);
     if (it == impl_->buckets.end()) return;
@@ -161,7 +177,7 @@ void ResourceRegistry::releaseRaw_(std::type_index type,
     if (slot.refCount == 0) return; // defensive; should never hit
     slot.refCount--;
     if (slot.refCount == 0) {
-        impl_->freeSlotLocked_(bucket, index);
+        impl_->freeSlotLocked_(bucket, index, dying);
     }
 }
 

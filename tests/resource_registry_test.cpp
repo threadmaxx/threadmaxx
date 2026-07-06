@@ -15,6 +15,29 @@ namespace {
 struct Mesh { std::uint32_t triCount = 0; };
 struct Texture { std::uint32_t pixelCount = 0; };
 
+struct Dependent { int v = 0; };
+
+// AUDIT §1.5 — a resource whose destructor re-enters the registry (here
+// by removing a dependent resource). Before the fix this deadlocked:
+// the dtor ran under the registry mutex via `slot.value.reset()`, and
+// `remove()` tries to re-lock the same non-recursive mutex. Move-only
+// with an `armed` flag so only the finally-stored copy fires the
+// removal (intermediate moved-from copies disarm).
+struct ReentrantOwner {
+    threadmaxx::ResourceRegistry*      reg = nullptr;
+    threadmaxx::ResourceId<Dependent>  dep{};
+    bool                               armed = false;
+    ReentrantOwner(threadmaxx::ResourceRegistry* r,
+                   threadmaxx::ResourceId<Dependent> d)
+        : reg(r), dep(d), armed(true) {}
+    ReentrantOwner(ReentrantOwner&& o) noexcept
+        : reg(o.reg), dep(o.dep), armed(o.armed) { o.armed = false; }
+    ReentrantOwner(const ReentrantOwner&)            = delete;
+    ReentrantOwner& operator=(ReentrantOwner&&)      = delete;
+    ReentrantOwner& operator=(const ReentrantOwner&) = delete;
+    ~ReentrantOwner() { if (armed && reg) reg->remove(dep); }
+};
+
 struct EmptyGame : threadmaxx::IGame {
     void onSetup(threadmaxx::Engine&, threadmaxx::World&,
                  threadmaxx::CommandBuffer&) override {}
@@ -93,6 +116,21 @@ int main() {
     CHECK_EQ(oks.load(), kThreads * kPerThread);
     CHECK_EQ(reg.count<Mesh>(),
              static_cast<std::size_t>(kThreads * kPerThread + 1));
+
+    // AUDIT §1.5 — re-entrant destructor must not deadlock. Removing the
+    // owner runs ~ReentrantOwner, which calls back into the registry to
+    // remove the dependent. The 120 s CTest TIMEOUT catches a regression
+    // (it would hang forever); the count assertions confirm both slots
+    // were actually freed.
+    {
+        auto depId   = reg.add(Dependent{7});
+        auto ownerId = reg.add(ReentrantOwner{&reg, depId});
+        CHECK_EQ(reg.count<Dependent>(), std::size_t{1});
+        CHECK(reg.remove(ownerId));           // runs ~ReentrantOwner unlocked
+        CHECK_EQ(reg.count<ReentrantOwner>(), std::size_t{0});
+        CHECK_EQ(reg.count<Dependent>(), std::size_t{0});  // dtor freed it
+        CHECK(reg.get(depId) == nullptr);
+    }
 
     engine.shutdown();
     EXIT_WITH_RESULT();
