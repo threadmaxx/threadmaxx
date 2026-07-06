@@ -1,0 +1,85 @@
+name: CI
+
+# AUDIT §7.1 — the project's quality story (three sanitizer trees, a
+# -Werror tree, 580+ tests, soak tests) previously ran only by hand. This
+# workflow runs them on every push / PR. The low-worker-count wave test
+# (wave_nested_parallelism_deadlock_test, workerCount ∈ {1,2,3}) that
+# guards the §1.1 deadlock class is part of the default ctest run, so the
+# release + sanitizer jobs cover it automatically.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  schedule:
+    - cron: '0 6 * * 1'   # Mondays 06:00 UTC — weekly long soak
+
+# Examples are disabled in CI: the Vulkan renderer / rpg_demo need
+# Vulkan + GLFW + glslc, which aren't provisioned here. The test suite is
+# the contract and fully covers engine correctness.
+env:
+  COMMON_FLAGS: -DTHREADMAXX_BUILD_EXAMPLES=OFF
+
+jobs:
+  build-test:
+    name: Release (gcc) + ctest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure
+        run: cmake --preset release ${{ env.COMMON_FLAGS }}
+      - name: Build
+        run: cmake --build --preset release
+      - name: Test
+        run: ctest --preset release
+
+  werror:
+    name: Warnings-as-errors (gcc)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure
+        run: cmake --preset werror ${{ env.COMMON_FLAGS }}
+      - name: Build
+        run: cmake --build --preset werror
+      - name: Test
+        run: ctest --preset werror
+
+  sanitizers:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "ASAN + UBSAN (clang)", preset: asan }
+          - { name: "TSAN (clang)",         preset: tsan }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build clang
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }} ${{ env.COMMON_FLAGS }}
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}
+
+  long-soak:
+    name: Long concurrency soak (weekly)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure
+        run: cmake --preset release ${{ env.COMMON_FLAGS }} -DTHREADMAXX_BUILD_LONG_SOAK=ON
+      - name: Build soak
+        run: cmake --build --preset release --target concurrency_soak_long
+      - name: Run soak
+        run: ./out/release/tests/concurrency_soak_long

@@ -4,9 +4,16 @@ doc/generated
 .claude
 build-tsan
 build-asan
+build-msan
 build-long-soak
 build-bench
 build-jolt
+build-imgui
+build-imgui-werror
+build-install
+# CMakePresets out-of-source trees + developer-local preset overrides.
+out/
+CMakeUserPresets.json
 bench/commit_pass_breakdown_baseline.jsonl
 bench/s5_breakdown*.jsonl
 Testing

@@ -21,6 +21,8 @@ Useful CMake options:
 
 Always pass `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` on first configure — without it, clangd can't see include paths or `cxx_std_20` and will report spurious errors.
 
+`CMakePresets.json` captures the sanctioned trees (`release`, `werror`, `asan` = ASAN+UBSAN, `tsan`) so the sanitizer/warning builds are one command: `cmake --preset tsan && cmake --build --preset tsan && ctest --preset tsan` (the tsan test preset wires `TSAN_OPTIONS=suppressions=cmake/tsan.supp` automatically). Preset trees live under `out/<preset>/` (gitignored), separate from the hand-rolled `build*` dirs. `.github/workflows/ci.yml` runs release+ctest, `-Werror`, ASAN/UBSAN, and TSAN on every push/PR, plus a weekly long-soak; the low-worker-count wave test that guards the §1.1 deadlock class runs in the default ctest set.
+
 Tests use a tiny no-dependency harness (`tests/Check.hpp`); one executable per test, non-zero exit means failure. New behavior should land with a test in the same PR — the suite is the contract.
 
 The integration smoke test is `examples/minimal/threadmaxx_minimal`: a successful run prints `[frame]` lines with monotonically increasing ticks and ends with `[ConsoleRenderer] shutdown after N frames`.
