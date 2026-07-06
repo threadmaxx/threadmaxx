@@ -119,7 +119,8 @@ void buildFixed(Huff& litlen, Huff& dist) noexcept {
     buildHuff(dist, D, 30);
 }
 
-bool inflateBlock(BitReader& br, std::vector<std::byte>& out) noexcept {
+bool inflateBlock(BitReader& br, std::vector<std::byte>& out,
+                  std::size_t maxOutput) noexcept {
     if (!br.ensure(3)) return false;
     const std::uint32_t bfinal = br.read(1);
     const std::uint32_t btype  = br.read(2);
@@ -132,6 +133,8 @@ bool inflateBlock(BitReader& br, std::vector<std::byte>& out) noexcept {
         if (static_cast<std::uint16_t>(~LEN) != NLEN) return false;
         if (br.p + LEN > br.end) return false;
         const std::size_t pos = out.size();
+        // AUDIT §11 / S2 — enforce the output ceiling before growing.
+        if (LEN > maxOutput - pos) { br.error = true; return false; }
         out.resize(pos + LEN);
         std::memcpy(out.data() + pos, br.p, LEN);
         br.p += LEN;
@@ -193,6 +196,8 @@ bool inflateBlock(BitReader& br, std::vector<std::byte>& out) noexcept {
         const auto sym = decode(br, litlen);
         if (br.error) return false;
         if (sym < 256) {
+            // AUDIT §11 / S2 — output ceiling.
+            if (out.size() >= maxOutput) { br.error = true; return false; }
             out.push_back(static_cast<std::byte>(sym));
         } else if (sym == 256) {
             break;
@@ -208,6 +213,9 @@ bool inflateBlock(BitReader& br, std::vector<std::byte>& out) noexcept {
             const std::uint32_t D = kDistBase[dsym] +
                 br.read(kDistExtra[dsym]);
             if (D == 0 || D > out.size()) return false;
+            // AUDIT §11 / S2 — the copy would grow output by L; enforce
+            // the ceiling before it (this is the zip-bomb amplifier).
+            if (L > maxOutput - out.size()) { br.error = true; return false; }
             const std::size_t srcPos = out.size() - D;
             out.reserve(out.size() + L);
             for (std::uint32_t k = 0; k < L; ++k) {
@@ -222,7 +230,8 @@ bool inflateBlock(BitReader& br, std::vector<std::byte>& out) noexcept {
 
 ErrorCode inflate(std::span<const std::byte> in,
                   std::vector<std::byte>& out,
-                  bool wrapped) {
+                  bool wrapped,
+                  std::size_t maxOutput) {
     out.clear();
     const std::byte* p = in.data();
     const std::byte* end = in.data() + in.size();
@@ -248,7 +257,7 @@ ErrorCode inflate(std::span<const std::byte> in,
     BitReader br{p, end, 0, 0, false};
     bool moreBlocks = true;
     while (moreBlocks) {
-        moreBlocks = inflateBlock(br, out);
+        moreBlocks = inflateBlock(br, out, maxOutput);
         if (br.error) return ErrorCode::ParseError;
     }
     return ErrorCode::Ok;

@@ -321,10 +321,25 @@ const std::byte* accessorElement(const ParseCtx& ctx,
     return ctx.bin.data() + offset;
 }
 
+// AUDIT §11 / S3 — reject an accessor whose JSON-declared `count` can't
+// physically fit in the binary chunk BEFORE allocating for it. Each
+// element occupies at least `elemBytes` bytes in `bin`, so a count above
+// `bin.size() / elemBytes` is impossible — otherwise a tiny file
+// declaring count = 2^31 drives a multi-gigabyte resize/reserve ahead of
+// the per-element bounds checks. Returns false (reject) when the count is
+// negative or exceeds what the bin can hold.
+inline bool accessorCountFits(const ParseCtx& ctx, const Accessor& a) noexcept {
+    if (a.count < 0) return false;
+    const int elemBytes = typeComponentCount(a.type) * componentSize(a.componentType);
+    if (elemBytes <= 0) return false;
+    return static_cast<std::size_t>(a.count) <= ctx.bin.size() / static_cast<std::size_t>(elemBytes);
+}
+
 bool decodeFloatAccessor(const ParseCtx& ctx, int accessorIndex,
                          int compCount, std::vector<float>& out) {
     if (accessorIndex < 0) return false;
     const auto& a = ctx.accessors[static_cast<std::size_t>(accessorIndex)];
+    if (!accessorCountFits(ctx, a)) return false;
     const std::size_t cc = static_cast<std::size_t>(compCount);
     out.resize(static_cast<std::size_t>(a.count) * cc);
     for (int i = 0; i < a.count; ++i) {
@@ -343,6 +358,7 @@ bool decodeIndexAccessor(const ParseCtx& ctx, int accessorIndex,
                          std::uint32_t baseVertex, std::vector<std::uint32_t>& outAppend) {
     if (accessorIndex < 0) return false;
     const auto& a = ctx.accessors[static_cast<std::size_t>(accessorIndex)];
+    if (!accessorCountFits(ctx, a)) return false;  // AUDIT §11 / S3
     outAppend.reserve(outAppend.size() + static_cast<std::size_t>(a.count));
     for (int i = 0; i < a.count; ++i) {
         std::size_t stride = 0;

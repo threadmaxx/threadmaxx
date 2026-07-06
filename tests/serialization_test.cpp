@@ -135,6 +135,23 @@ int main() {
         CHECK(!deserialize(i, bad));
     }
 
+    // AUDIT §5.1 / S4 — a hostile array length must be rejected BEFORE
+    // resize(n) allocates. Craft a valid header followed by a 2^60
+    // element count for the first (entities) array; readVec must reject
+    // it against the (tiny) bytes present rather than OOM. The CTest
+    // TIMEOUT catches a regression that hangs; a regression that OOMs
+    // crashes the test.
+    {
+        std::ostringstream os;
+        detail::writePod(os, kWorldSnapshotMagic);
+        detail::writePod(os, kWorldSnapshotVersion);
+        detail::writePod(os, std::uint64_t{0});             // header count
+        detail::writePod(os, std::uint64_t{1} << 60);        // entities len — hostile
+        std::istringstream i(os.str());
+        WorldSnapshot bad;
+        CHECK(!deserialize(i, bad));
+    }
+
     engine.shutdown();
     EXIT_WITH_RESULT();
 }

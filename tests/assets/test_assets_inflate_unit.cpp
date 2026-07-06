@@ -48,5 +48,38 @@ int main() {
         outTrunc, true);
     CHECK(err == ErrorCode::Truncated);
 
+    // AUDIT §11 / S2 — output ceiling. A 17-byte zlib stream that expands
+    // to 1000 bytes of 'A' via back-references (a miniature zip bomb).
+    // Generated with: zlib.compress(b'A'*1000).
+    const std::uint8_t bomb[] = {
+        0x78, 0x9c, 0x73, 0x74, 0x1c, 0x05, 0xa3, 0x60, 0x14,
+        0x0c, 0x77, 0x00, 0x00, 0x89, 0x0c, 0xfd, 0xe9,
+    };
+    const auto bombSpan =
+        std::as_bytes(std::span<const std::uint8_t>(bomb, sizeof(bomb)));
+
+    // With a generous cap it decompresses fully.
+    std::vector<std::byte> outBomb;
+    err = detail::inflate(bombSpan, outBomb, true, 1000);
+    CHECK(err == ErrorCode::Ok);
+    CHECK_EQ(outBomb.size(), std::size_t{1000});
+    CHECK_EQ(static_cast<char>(outBomb[0]), 'A');
+
+    // With a tight cap the back-reference amplifier is stopped: the
+    // decode fails and output never exceeds the ceiling (no unbounded
+    // allocation).
+    std::vector<std::byte> capped;
+    err = detail::inflate(bombSpan, capped, true, /*maxOutput=*/100);
+    CHECK(err == ErrorCode::ParseError);
+    CHECK(capped.size() <= std::size_t{100});
+
+    // Stored-block ceiling: LEN=5 stored payload with a cap of 4 rejects
+    // before growing.
+    std::vector<std::byte> outCappedStored;
+    err = detail::inflate(
+        std::as_bytes(std::span<const std::uint8_t>(stored, sizeof(stored))),
+        outCappedStored, true, /*maxOutput=*/4);
+    CHECK(err == ErrorCode::ParseError);
+
     EXIT_WITH_RESULT();
 }

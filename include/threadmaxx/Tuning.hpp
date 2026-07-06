@@ -183,16 +183,33 @@ public:
         if (!detail_readPod(is, version)) return out;
         if (version != kVersion)          return out;
         if (!detail_readPod(is, n))       return out;
-        out.entries_.reserve(static_cast<std::size_t>(n));
+        // AUDIT §5.1 / S4 — cap the up-front reserve so a hostile
+        // entryCount can't OOM. The loop below is self-limiting (a short
+        // stream fails the first per-entry read and bails); only this
+        // reserve could over-allocate ahead of any read.
+        constexpr std::uint64_t kReserveCap = std::uint64_t{1} << 20;
+        out.entries_.reserve(static_cast<std::size_t>(std::min(n, kReserveCap)));
         for (std::uint64_t i = 0; i < n; ++i) {
             Entry e;
             std::uint64_t m = 0;
             if (!detail_readPod(is, e.tick)) { out.entries_.clear(); return out; }
             if (!detail_readPod(is, m))      { out.entries_.clear(); return out; }
+            // Each override is at least 12 bytes on the wire (nameLen u64
+            // + grain u32), so a count beyond that is malformed — reject
+            // before resize(m) allocates (§5.1 / S4).
+            const std::streamoff rem = streamRemaining_(is);
+            if (rem >= 0 && m > static_cast<std::uint64_t>(rem) / 12u) {
+                out.entries_.clear(); return out;
+            }
             e.patch.grainOverrides.resize(static_cast<std::size_t>(m));
             for (auto& ov : e.patch.grainOverrides) {
                 std::uint64_t nameLen = 0;
                 if (!detail_readPod(is, nameLen)) {
+                    out.entries_.clear(); return out;
+                }
+                // The name bytes must physically be present (§5.1 / S4).
+                const std::streamoff nrem = streamRemaining_(is);
+                if (nrem >= 0 && nameLen > static_cast<std::uint64_t>(nrem)) {
                     out.entries_.clear(); return out;
                 }
                 ov.systemName.resize(static_cast<std::size_t>(nameLen));
@@ -227,6 +244,19 @@ private:
         static_assert(std::is_trivially_copyable_v<T>);
         is.read(reinterpret_cast<char*>(&v), sizeof(T));
         return static_cast<bool>(is);
+    }
+
+    // AUDIT §5.1 / S4 — bytes still readable from a seekable stream, or
+    // -1 if not seekable. Used to reject attacker-supplied counts/lengths
+    // before allocating. Restores the get position.
+    static std::streamoff streamRemaining_(std::istream& is) {
+        const std::streampos cur = is.tellg();
+        if (cur == std::streampos(-1)) return -1;
+        is.seekg(0, std::ios::end);
+        const std::streampos end = is.tellg();
+        is.seekg(cur, std::ios::beg);
+        if (end == std::streampos(-1) || !is) return -1;
+        return end - cur;
     }
 };
 

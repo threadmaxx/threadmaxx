@@ -61,4 +61,7 @@ foreach(test ${THREADMAXX_ASSETS_TESTS})
             -Wall -Wextra -Wpedantic -Wshadow)
     endif()
     add_test(NAME assets.${test} COMMAND ${test})
+    # AUDIT §7.2 — wall-clock ceiling so a zip-bomb / hang regression
+    # (e.g. the §11/S2 unbounded inflate) fails instead of hanging ctest.
+    set_tests_properties(assets.${test} PROPERTIES TIMEOUT 120)
 endforeach()

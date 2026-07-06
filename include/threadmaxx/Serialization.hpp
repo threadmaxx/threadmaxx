@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <istream>
+#include <limits>
 #include <ostream>
 #include <type_traits>
 #include <vector>
@@ -58,10 +59,45 @@ inline void writeVec(std::ostream& os, const std::vector<T>& v) {
     }
 }
 
+/// Bytes still readable from a seekable stream, or -1 if the stream is
+/// not seekable (tellg/seekg unsupported). Restores the get position.
+inline std::streamoff streamRemaining(std::istream& is) {
+    const std::streampos cur = is.tellg();
+    if (cur == std::streampos(-1)) return -1;
+    is.seekg(0, std::ios::end);
+    const std::streampos end = is.tellg();
+    is.seekg(cur, std::ios::beg);
+    if (end == std::streampos(-1) || !is) return -1;
+    return end - cur;
+}
+
+/// AUDIT §5.1 / S4 — absolute cap on a single array's element count when
+/// the stream is not seekable (so we can't cross-check the declared
+/// length against bytes present). 2^28 elements is far beyond any real
+/// snapshot yet bounds a hostile length to a sane allocation.
+inline constexpr std::uint64_t kMaxDeserializeElements = std::uint64_t{1} << 28;
+
 template <typename T>
 inline bool readVec(std::istream& is, std::vector<T>& v) {
     std::uint64_t n = 0;
     if (!readPod(is, n)) return false;
+    // AUDIT §5.1 / S4 — validate the attacker-controlled length BEFORE
+    // resize(n). Snapshots cross the network in downstream projects, so
+    // a hostile n (e.g. 2^63) must not drive an OOM allocation ahead of
+    // the read that would have failed anyway.
+    if (n != 0) {
+        // Guard the sizeof(T)*n multiply against overflow first.
+        if (n > (std::numeric_limits<std::uint64_t>::max)() / sizeof(T))
+            return false;
+        const std::streamoff rem = streamRemaining(is);
+        if (rem >= 0) {
+            // Seekable (files / in-memory buffers — the real threat
+            // surface): the payload must physically be present.
+            if (sizeof(T) * n > static_cast<std::uint64_t>(rem)) return false;
+        } else if (n > kMaxDeserializeElements) {
+            return false;
+        }
+    }
     v.resize(static_cast<std::size_t>(n));
     if (n != 0) {
         is.read(reinterpret_cast<char*>(v.data()),

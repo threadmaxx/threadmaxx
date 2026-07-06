@@ -110,16 +110,29 @@ AssetResult<TextureData> parsePng(std::span<const std::byte> bytes,
             ErrorCode::ParseError, "PNG zero dimension");
     }
 
+    const std::uint32_t channels = (colorType == 2) ? 3u : 4u;
+    // AUDIT §11 / S2 — compute the exact decompressed size from the
+    // (attacker-controlled) IHDR dimensions with overflow-safe 64-bit
+    // math, reject absurd sizes, and pass it as a TIGHT inflate ceiling.
+    // For a non-interlaced PNG the IDAT decompresses to exactly this many
+    // bytes (one filter byte per scanline + the pixel rows), so a
+    // zip-bomb IDAT can't inflate past the declared image size, and the
+    // reserve below can't over-allocate.
+    const std::uint64_t stride64   = static_cast<std::uint64_t>(width) * channels;
+    const std::uint64_t expected64 = static_cast<std::uint64_t>(height) * (stride64 + 1u);
+    if (expected64 > detail::kDefaultInflateMaxOutput) {
+        return AssetResult<TextureData>::failure(
+            ErrorCode::UnsupportedFormat, "PNG image exceeds size cap");
+    }
+    const std::uint32_t stride   = static_cast<std::uint32_t>(stride64);
+    const std::size_t   expected = static_cast<std::size_t>(expected64);
+
     std::vector<std::byte> raw;
-    raw.reserve(static_cast<std::size_t>(width) * height * 5);
-    const auto err = detail::inflate(idat, raw, true);
+    raw.reserve(expected);
+    const auto err = detail::inflate(idat, raw, true, expected);
     if (err != ErrorCode::Ok) {
         return AssetResult<TextureData>::failure(err, "PNG inflate failed");
     }
-
-    const std::uint32_t channels = (colorType == 2) ? 3u : 4u;
-    const std::uint32_t stride = width * channels;
-    const std::size_t expected = static_cast<std::size_t>(height) * (stride + 1u);
     if (raw.size() < expected) {
         return AssetResult<TextureData>::failure(
             ErrorCode::Truncated, "PNG inflated bytes short");
