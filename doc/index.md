@@ -82,6 +82,9 @@ documents the invariants this guide relies on; the
     detailed `EngineStats::commitHash` contract reference for clients
     that compare hashes across builds, plus the deprecation timeline
     (§3.6 batch 30).
+27. [Migrating v1.3 → v1.4](migration_v1_3_to_v1_4.md) — the
+    word-at-a-time hash speedup (commit-hash **value** change, contract
+    unchanged) and the removal of `Config::legacyCommitHash`.
 
 ## What this guide does not cover
 

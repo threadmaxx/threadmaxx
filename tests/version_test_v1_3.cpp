@@ -1,23 +1,23 @@
-// v1.3 — pin the v1.3 family.
+// v1.3 — pin the v1.3 floor.
 //
-// Verifies the current MINOR family:
+// Verifies the v1.3 floor:
 //   1. MAJOR ≥ 1, MINOR ≥ 3 (compile-time).
 //   2. Packed `THREADMAXX_VERSION` ≥ 10300.
-//   3. `version_string()` starts with "1.3." (the v1.3.x family).
+//
+// History: written for v1.3.0 as a tight v1.3.x FAMILY pin (it also
+// asserted `version_string()` started with "1.3."). The family check
+// was relaxed to a floor pin when v1.4.0 shipped so the test stays true
+// as the floor rolls forward — mirroring the v1_2 relaxation. The
+// current MINOR's tight family check lives in `version_test_v1_4.cpp`.
 //
 // Companion to `version_test.cpp` (loose v1.0 floor + packed-encoding
 // self-consistency) and `version_test_v1_2.cpp` (relaxed v1.2 floor).
-// Both run in the standard ctest sweep.
-//
-// When v1.4 ships, drop the family-string assertion here too (mirror
-// the v1_2 relaxation pattern) and add `version_test_v1_4.cpp`.
 
 #include "Check.hpp"
 
 #include <threadmaxx/version.hpp>
 
 #include <cstdio>
-#include <cstring>
 
 int main() {
     using namespace threadmaxx;
@@ -30,11 +30,9 @@ int main() {
     static_assert(THREADMAXX_VERSION >= 10300,
         "packed version has the v1.3 floor");
 
-    // ---- 2. version_string is in the v1.3.x family ----------------------
     const char* v = version_string();
     CHECK(v != nullptr);
-    CHECK(std::strncmp(v, "1.3.", 4) == 0);
-    std::printf("[version_v1_3] %s (packed=%d)\n", v, THREADMAXX_VERSION);
+    std::printf("[version_v1_3_floor] %s (packed=%d)\n", v, THREADMAXX_VERSION);
 
     EXIT_WITH_RESULT();
 }

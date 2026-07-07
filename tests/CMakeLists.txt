@@ -72,7 +72,6 @@ set(THREADMAXX_TESTS
     pass_c_split_test
     workload_aware_commit_test
     archetype_hash_determinism_test
-    v1_2_legacy_commit_hash_test
     event_channel_lockfree_test
     world_view_test
     commit_soak_test
@@ -101,6 +100,7 @@ set(THREADMAXX_TESTS
     version_test
     version_test_v1_2
     version_test_v1_3
+    version_test_v1_4
     worker_cap_test
     sub_job_telemetry_test
     tuning_patch_application_test

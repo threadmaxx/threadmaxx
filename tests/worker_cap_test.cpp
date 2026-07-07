@@ -165,7 +165,6 @@ int main() {
         threadmaxx::Config cfg;
         cfg.workerCount = 8;
         cfg.sleepToPace = false;
-        cfg.legacyCommitHash = false;
 
         // Run A: uncapped (cap=0).
         std::uint64_t hashA = 0;

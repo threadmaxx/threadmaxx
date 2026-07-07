@@ -290,24 +290,6 @@ int main() {
         engine.shutdown();
     }
 
-    // ---- (3b) Legacy hash path: empty step → basis sentinel. -------
-    //
-    // The pre-batch-30 invariant "no commands → commitHash stays at
-    // FNV basis" still holds when `legacyCommitHash = true`.
-    {
-        Config cfg;
-        cfg.sleepToPace          = false;
-        cfg.workerCount          = 2;
-        cfg.singleThreadedCommit = false;
-        cfg.legacyCommitHash     = true;
-        Engine engine(cfg);
-        struct G : IGame { void onSetup(Engine&, World&, CommandBuffer&) override {} } g;
-        CHECK(engine.initialize(g));
-        engine.step();
-        CHECK_EQ(engine.stats().commitHash, 0xcbf29ce484222325ull);
-        engine.shutdown();
-    }
-
     // ---- (4) Sharded path tolerates stale handles in chunk-local lane
     //
     // Destroy an entity in tick N, then setTransform it in tick N+1 — the

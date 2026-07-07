@@ -379,7 +379,7 @@ private:
     // walk all chunks sorted by `mask.bits()` and FNV-1a-64-mix their
     // cachedHashes into a fresh running hash. Returns the combined
     // hash to be published as `stats_.commitHash`. Called by `step()`
-    // before publishing stats when `!cfg_.legacyCommitHash`.
+    // before publishing stats — the sole commit-hash path as of v1.4.
     std::uint64_t finalizeCommitHash();
 
     // Build the back render frame from current world state, then publish it.
@@ -615,12 +615,6 @@ private:
     EngineStats stats_;
     std::uint64_t commandsThisStep_ = 0;  // accumulated across commitBuffer calls
     double        commitSecondsThisStep_ = 0.0;  // accumulated in step() across waves
-
-    // §3.6 batch 13a — Running FNV-1a-64 hash fed by every applied
-    // mutation in commitBuffer. Reset to the offset basis at step
-    // start; published to stats_.commitHash at step end. See
-    // `EngineStats::commitHash` for the semantics.
-    std::uint64_t commitHashAcc_ = 0xcbf29ce484222325ull;
 
     // Per-system snapshot, one entry per registered system in registration
     // order. Grown by registerSystem; updated at the end of each step().

@@ -1,7 +1,7 @@
-// §3.6 batch 30 — per-archetype hash rollup determinism.
+// §3.6 batch 30 / v1.4 — per-archetype hash rollup determinism.
 //
-// Pins the new contract on `EngineStats::commitHash` (default
-// `Config::legacyCommitHash = false`):
+// Pins the commit-hash contract on `EngineStats::commitHash` (the sole
+// path as of v1.4, after the per-command byte-mix was retired):
 //
 //   (1) Same input → same per-tick hashes across two runs.
 //   (2) Same final per-archetype state via a different command stream
@@ -11,9 +11,8 @@
 //   (4) An "empty world" (only the initial all-mask chunk, never any
 //       spawned entity) still hashes deterministically, and two empty
 //       steps don't drift.
-//   (5) `legacyCommitHash = true` reproduces the v1.x byte-mix path
-//       across two runs (run-vs-run equivalence; specific values
-//       differ from the new path by construction).
+//   (5) Sharded and single-threaded commit produce identical per-tick
+//       hashes (same final per-archetype state).
 
 #include "Check.hpp"
 
@@ -87,13 +86,11 @@ struct RunOutput {
     std::uint64_t              finalHash{};
 };
 
-RunOutput runForward(std::size_t entityCount, int ticks,
-                     bool legacyHash, bool sharded) {
+RunOutput runForward(std::size_t entityCount, int ticks, bool sharded) {
     Config cfg;
     cfg.sleepToPace          = false;
     cfg.workerCount          = 2;
     cfg.singleThreadedCommit = !sharded;
-    cfg.legacyCommitHash     = legacyHash;
     Engine engine(cfg);
 
     SeedGame g;
@@ -121,13 +118,11 @@ RunOutput runForward(std::size_t entityCount, int ticks,
     return out;
 }
 
-RunOutput runReverse(std::size_t entityCount, int ticks,
-                     bool legacyHash, bool sharded) {
+RunOutput runReverse(std::size_t entityCount, int ticks, bool sharded) {
     Config cfg;
     cfg.sleepToPace          = false;
     cfg.workerCount          = 2;
     cfg.singleThreadedCommit = !sharded;
-    cfg.legacyCommitHash     = legacyHash;
     Engine engine(cfg);
 
     SeedGame g;
@@ -163,8 +158,8 @@ int main() {
 
     // ---- (1) Same input → same per-tick hashes (new path) -------------
     {
-        const auto a = runForward(kEntities, kTicks, /*legacy=*/false, /*sharded=*/false);
-        const auto b = runForward(kEntities, kTicks, /*legacy=*/false, /*sharded=*/false);
+        const auto a = runForward(kEntities, kTicks, /*sharded=*/false);
+        const auto b = runForward(kEntities, kTicks, /*sharded=*/false);
         for (int t = 0; t < kTicks; ++t) {
             CHECK_EQ(a.tickHashes[t], b.tickHashes[t]);
         }
@@ -175,32 +170,21 @@ int main() {
     // The contract amendment is exactly this: forward / reverse writes
     // produce the same final per-entity Transform values (because each
     // tick everyone gets t.position.x = idx+1), so the per-archetype
-    // state hash must match. Under the v1.x legacy hash these would
-    // differ (different command order → different byte-mix order).
+    // state hash must match. (Under the pre-v1.4 per-command byte-mix
+    // these would have differed — different command order, different mix
+    // order — which is exactly why that path was retired.)
     {
-        const auto fwd = runForward(kEntities, kTicks, /*legacy=*/false, /*sharded=*/false);
-        const auto rev = runReverse(kEntities, kTicks, /*legacy=*/false, /*sharded=*/false);
+        const auto fwd = runForward(kEntities, kTicks, /*sharded=*/false);
+        const auto rev = runReverse(kEntities, kTicks, /*sharded=*/false);
         for (int t = 0; t < kTicks; ++t) {
             CHECK_EQ(fwd.tickHashes[t], rev.tickHashes[t]);
         }
-
-        // Cross-check: under legacyCommitHash=true the same two runs
-        // produce DIFFERENT hashes because the byte-mix is order-
-        // dependent. This pins the v1.x semantic for the deprecation
-        // window.
-        const auto fwdLeg = runForward(kEntities, kTicks, /*legacy=*/true, /*sharded=*/false);
-        const auto revLeg = runReverse(kEntities, kTicks, /*legacy=*/true, /*sharded=*/false);
-        bool anyDiff = false;
-        for (int t = 0; t < kTicks; ++t) {
-            if (fwdLeg.tickHashes[t] != revLeg.tickHashes[t]) { anyDiff = true; break; }
-        }
-        CHECK(anyDiff);
     }
 
     // ---- (3) Different observable state → different hash --------------
     {
-        const auto a = runForward(kEntities,        kTicks, /*legacy=*/false, /*sharded=*/false);
-        const auto b = runForward(kEntities + 1u,   kTicks, /*legacy=*/false, /*sharded=*/false);
+        const auto a = runForward(kEntities,        kTicks, /*sharded=*/false);
+        const auto b = runForward(kEntities + 1u,   kTicks, /*sharded=*/false);
         CHECK(a.finalHash != b.finalHash);
     }
 
@@ -223,36 +207,14 @@ int main() {
         engine.shutdown();
     }
 
-    // ---- (5) Legacy hash path: run-vs-run determinism ------------------
-    //
-    // Independently of the new path, the v1.x byte-mix hash is also
-    // deterministic across runs of the same command stream. The
-    // specific values DIFFER from the new path by construction (the
-    // hash is computed differently); we only check internal
-    // determinism here, not cross-path agreement.
-    {
-        const auto a = runForward(kEntities, kTicks, /*legacy=*/true, /*sharded=*/false);
-        const auto b = runForward(kEntities, kTicks, /*legacy=*/true, /*sharded=*/false);
-        for (int t = 0; t < kTicks; ++t) {
-            CHECK_EQ(a.tickHashes[t], b.tickHashes[t]);
-        }
-
-        // The two hash paths produce DIFFERENT final values for the
-        // same command stream — they're hashing different things by
-        // construction. Pin that they don't accidentally coincide.
-        const auto neu = runForward(kEntities, kTicks, /*legacy=*/false, /*sharded=*/false);
-        CHECK(a.finalHash != neu.finalHash);
-    }
-
-    // ---- (6) Sharded path agrees with single-threaded under new hash --
+    // ---- (5) Sharded path agrees with single-threaded under new hash --
     //
     // Both apply the same commands, ending in the same per-archetype
-    // state. The rollup must match per-tick — this is the cross-path
-    // contract the sharded_commit_test pins for the legacy path, now
-    // re-verified for the new path.
+    // state, so the rollup must match per-tick regardless of which
+    // commit path produced it.
     {
-        const auto serial  = runForward(kEntities, kTicks, /*legacy=*/false, /*sharded=*/false);
-        const auto shardd  = runForward(kEntities, kTicks, /*legacy=*/false, /*sharded=*/true);
+        const auto serial  = runForward(kEntities, kTicks, /*sharded=*/false);
+        const auto shardd  = runForward(kEntities, kTicks, /*sharded=*/true);
         for (int t = 0; t < kTicks; ++t) {
             CHECK_EQ(serial.tickHashes[t], shardd.tickHashes[t]);
         }
