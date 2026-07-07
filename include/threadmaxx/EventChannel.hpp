@@ -224,6 +224,18 @@ public:
     /// swap front/back and clear the new back. Single-threaded; runs
     /// on the sim thread at tick boundary.
     void drain() {
+        // AUDIT §1.10 — detach the back stack FIRST. If the channel had
+        // no events this tick, clear the readable buffer and return
+        // before snapshotting subscribers: the old order copied every
+        // subscriber's std::function per tick even on idle channels (the
+        // engine drains every registered channel every tick), so a
+        // channel with N subscribers and zero traffic paid N function
+        // copies each frame for nothing.
+        Node* head = backHead_.exchange(nullptr, std::memory_order_acquire);
+        backCount_.store(0, std::memory_order_relaxed);
+        front_.clear();
+        if (!head) return;
+
         // Snapshot subscribers so a callback that mutates the list
         // (subscribe/unsubscribe) cannot invalidate our iteration.
         std::vector<Callback> snapshot;
@@ -233,13 +245,8 @@ public:
             for (const auto& s : subscribers_->subs) snapshot.push_back(s.callback);
         }
 
-        // Atomically detach the entire back stack.
-        Node* head = backHead_.exchange(nullptr, std::memory_order_acquire);
-        backCount_.store(0, std::memory_order_relaxed);
-
         // Walk the LIFO chain, moving events into `front_` and freeing
         // nodes; then reverse to restore per-thread FIFO emit order.
-        front_.clear();
         while (head) {
             Node* next = head->next;
             front_.push_back(std::move(head->value));
