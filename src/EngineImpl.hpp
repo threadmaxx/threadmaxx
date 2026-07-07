@@ -64,6 +64,32 @@ public:
     double           dt()    const noexcept override { return dt_; }
     std::uint64_t    tick()  const noexcept override { return tick_; }
 
+    // AUDIT §1.7 — rebind this context for a fresh wave without
+    // destroying it. The engine keeps one SystemContextImpl per system
+    // alive across ticks (`waveContextPool_`) so the object, its
+    // `buffers_`/`arenas_` pools, and every pooled CommandBuffer's
+    // `commands_` capacity survive — killing the per-system-per-wave-
+    // per-tick allocation churn §1.7 flagged. Resets per-wave scalars +
+    // stats and rewinds the buffer high-water mark to zero; the pooled
+    // storage is `clear()`-ed lazily as slots are re-activated in
+    // parallelFor / single (each carries stale commands from a prior
+    // tick until then, but only the [0, usedBuffers_) prefix is ever
+    // committed). References (engine_/world_/view_) are stable engine
+    // members and never rebound.
+    void resetForReuse(double dt, std::uint64_t tick,
+                       std::uint32_t preferredGrain,
+                       std::uint32_t preferredWorkerCap) noexcept {
+        dt_                 = dt;
+        tick_               = tick;
+        preferredGrain_     = preferredGrain;
+        preferredWorkerCap_ = preferredWorkerCap;
+        usedBuffers_        = 0;
+        jobsSubmitted_      = 0;
+        waitSeconds_        = 0.0;
+        peakQueueDepth_     = 0;
+        subJobNanos_.store(0, std::memory_order_relaxed);
+    }
+
     void parallelFor(std::uint32_t count, std::uint32_t grain, JobFn fn) override;
     void parallelFor(std::uint32_t count, std::uint32_t grain, JobFnArena fn) override;
     void parallelFor(std::uint32_t count, std::uint32_t grain, JobFn fn,
@@ -82,8 +108,17 @@ public:
     // matching ScratchArena (if any) lives in `arenas_[i]` — they grow
     // in lockstep; arenas_[i] is default-constructed (empty) for chunks
     // submitted without arena support.
-    std::vector<CommandBuffer>&  buffers() noexcept { return buffers_; }
-    std::vector<ScratchArena>&   arenas()  noexcept { return arenas_; }
+    //
+    // AUDIT §1.7 — `buffers_`/`arenas_` are pools that only ever grow;
+    // `usedBuffers_` is the count activated this wave. The accessors
+    // return a span over the active prefix so commit walks exactly the
+    // buffers this wave submitted, not stale pooled slots.
+    std::span<CommandBuffer> buffers() noexcept {
+        return {buffers_.data(), usedBuffers_};
+    }
+    std::span<ScratchArena>  arenas()  noexcept {
+        return {arenas_.data(), usedBuffers_};
+    }
 
     // Number of jobs handed to JobSystem from this context. parallelFor
     // chunks count; single() does not (it runs inline).
@@ -114,8 +149,11 @@ private:
     const WorldView&  view_;
     double            dt_;
     std::uint64_t     tick_;
+    // AUDIT §1.7 — grow-only pools; `usedBuffers_` is the active prefix
+    // length for the current wave. Reset to 0 by `resetForReuse`.
     std::vector<CommandBuffer> buffers_;
     std::vector<ScratchArena>  arenas_;   // parallel to buffers_; same length
+    std::size_t       usedBuffers_ = 0;
     std::uint64_t     jobsSubmitted_ = 0;
     double            waitSeconds_   = 0.0;
     std::uint32_t     peakQueueDepth_ = 0;
@@ -135,6 +173,15 @@ private:
     // closes over `engine_.world().impl_().storage`, which outlives
     // the SystemContext.
     void installLocators(std::size_t firstIdx, std::size_t count) noexcept;
+
+    // AUDIT §1.7 — reserve `count` fresh buffer/arena slots at the
+    // current high-water mark, growing the pools if needed and
+    // `clear()`-ing each activated slot (it may hold stale commands from
+    // a prior tick). Returns the first activated index and advances
+    // `usedBuffers_`. Replaces the old `buffers_.resize(...)` /
+    // `emplace_back` calls, which destroyed and rebuilt CommandBuffer
+    // storage every wave.
+    std::size_t activateBuffers(std::size_t count);
 };
 
 // The full engine state. Hidden behind PImpl from the public Engine class.
@@ -315,7 +362,7 @@ private:
     //     by pass A).
     // Guarantees: bit-for-bit identical world state + `commitHash`
     // to the single-threaded `commitBuffer` path on the same input.
-    void commitBuffersSharded(std::vector<CommandBuffer>& buffers);
+    void commitBuffersSharded(std::span<CommandBuffer> buffers);
 
     // Internal helper: apply ONE command's storage mutation. Used by
     // both the single-threaded path (with inline hashing) and the
@@ -432,6 +479,18 @@ private:
     std::vector<std::uint8_t>                  shardMigratingBitmap_;
     std::vector<std::uint32_t>                 shardMigratingIndices_;
     std::vector<std::vector<detail::Command*>> shardChunkBins_;
+
+    // AUDIT §1.7 — persistent per-system SystemContextImpl pool, indexed
+    // by system index; contexts and their buffer/arena pools survive
+    // across ticks (resetForReuse rebinds per wave). `waveCtxs_` is the
+    // per-wave working list of borrowed context pointers (one per
+    // wave[k]); cleared and refilled each wave, never owns.
+    std::vector<std::unique_ptr<SystemContextImpl>> waveContextPool_;
+    std::vector<SystemContextImpl*>                 waveCtxs_;
+
+    // AUDIT §1.7 — finalizeCommitHash scratch, reused across steps.
+    std::vector<std::uint32_t> commitHashDirty_;
+    std::vector<std::uint32_t> commitHashOrder_;
 
     // SHARDED_OPTIMISATION.md S10 — engine-owned sub-bins for the
     // row-split path. Only populated when Pass C decides to split the

@@ -598,6 +598,25 @@ void SystemContextImpl::installLocators(std::size_t firstIdx,
     }
 }
 
+std::size_t SystemContextImpl::activateBuffers(std::size_t count) {
+    const std::size_t firstIdx = usedBuffers_;
+    const std::size_t needed   = firstIdx + count;
+    // AUDIT §1.7 — grow the pools only when this wave asks for more
+    // slots than any prior wave did; steady state pays zero allocations.
+    if (buffers_.size() < needed) {
+        buffers_.resize(needed);
+        arenas_.resize(needed);
+    }
+    // A reused slot still holds the previous tick's commands — clear it
+    // (capacity preserved) before the caller writes into it.
+    for (std::size_t i = firstIdx; i < needed; ++i) {
+        buffers_[i].clear();
+        arenas_[i].reset();
+    }
+    usedBuffers_ = needed;
+    return firstIdx;
+}
+
 void SystemContextImpl::parallelFor(std::uint32_t count,
                                     std::uint32_t grain,
                                     JobFn fn) {
@@ -633,9 +652,7 @@ void SystemContextImpl::parallelFor(std::uint32_t count,
     // pointers while jobs are running. arenas_ grows in lockstep; the
     // legacy JobFn variant leaves each entry default-constructed (no
     // allocation paid).
-    const std::size_t firstIdx = buffers_.size();
-    buffers_.resize(firstIdx + chunkCount);
-    arenas_.resize(firstIdx + chunkCount);
+    const std::size_t firstIdx = activateBuffers(chunkCount);  // AUDIT §1.7
     installLocators(firstIdx, chunkCount);
 
     JobLatch done(chunkCount, engine_.config().jobLatchSpinIters);
@@ -685,9 +702,7 @@ void SystemContextImpl::parallelFor(std::uint32_t count,
         grain      = (count + chunkCount - 1) / chunkCount;
     }
 
-    const std::size_t firstIdx = buffers_.size();
-    buffers_.resize(firstIdx + chunkCount);
-    arenas_.resize(firstIdx + chunkCount);
+    const std::size_t firstIdx = activateBuffers(chunkCount);  // AUDIT §1.7
     installLocators(firstIdx, chunkCount);
 
     JobLatch done(chunkCount, engine_.config().jobLatchSpinIters);
@@ -719,20 +734,16 @@ void SystemContextImpl::parallelFor(std::uint32_t count,
 
 void SystemContextImpl::single(JobFn fn) {
     if (!fn) return;
-    const std::size_t firstIdx = buffers_.size();
-    buffers_.emplace_back();
-    arenas_.emplace_back();
+    const std::size_t firstIdx = activateBuffers(1);  // AUDIT §1.7
     installLocators(firstIdx, 1);
-    fn(Range{0, 0}, buffers_.back());
+    fn(Range{0, 0}, buffers_[firstIdx]);
 }
 
 void SystemContextImpl::single(JobFnArena fn) {
     if (!fn) return;
-    const std::size_t firstIdx = buffers_.size();
-    buffers_.emplace_back();
-    arenas_.emplace_back();
+    const std::size_t firstIdx = activateBuffers(1);  // AUDIT §1.7
     installLocators(firstIdx, 1);
-    fn(Range{0, 0}, buffers_.back(), arenas_.back());
+    fn(Range{0, 0}, buffers_[firstIdx], arenas_[firstIdx]);
 }
 
 EntityHandle SystemContextImpl::reserveHandle() {
@@ -1478,7 +1489,7 @@ EntityHandle EngineImpl::applyCommandNoHash(detail::Command& cmd) {
     return applyCommandImpl(cmd, world_.impl_().storage);
 }
 
-void EngineImpl::commitBuffersSharded(std::vector<CommandBuffer>& buffers) {
+void EngineImpl::commitBuffersSharded(std::span<CommandBuffer> buffers) {
     if (buffers.empty()) return;
     auto& storage = world_.impl_().storage;
 
@@ -2314,8 +2325,11 @@ std::uint64_t EngineImpl::finalizeCommitHash() {
     auto& chunks  = storage.archetypes().chunks();
 
     // Collect indices of dirty chunks. Stable order (creation order);
-    // we re-sort for the combine pass below.
-    std::vector<std::uint32_t> dirty;
+    // we re-sort for the combine pass below. AUDIT §1.7 — `dirty` /
+    // `order` are engine-owned scratch reused across steps (clear keeps
+    // capacity) instead of a fresh heap vector per step.
+    auto& dirty = commitHashDirty_;
+    dirty.clear();
     dirty.reserve(chunks.size());
     for (std::uint32_t i = 0; i < chunks.size(); ++i) {
         if (chunks[i].hashDirty.load(std::memory_order_relaxed))
@@ -2351,7 +2365,8 @@ std::uint64_t EngineImpl::finalizeCommitHash() {
     // same commitHash). Empty chunks contribute their mask + 0-count
     // fingerprint, distinguishing engines whose archetype inventories
     // differ.
-    std::vector<std::uint32_t> order(chunks.size());
+    auto& order = commitHashOrder_;
+    order.resize(chunks.size());
     std::iota(order.begin(), order.end(), std::uint32_t{0});
     std::sort(order.begin(), order.end(),
               [&chunks](std::uint32_t a, std::uint32_t b) {
@@ -2632,14 +2647,34 @@ void EngineImpl::step() {
         for (auto idx : shardMigratingIndices_) shardMigratingBitmap_[idx] = 0;
         shardMigratingIndices_.clear();
 
-        std::vector<std::unique_ptr<SystemContextImpl>> ctxs;
-        ctxs.reserve(wave.size());
-        for (std::size_t k = 0; k < wave.size(); ++k) {
-            ctxs.push_back(std::make_unique<SystemContextImpl>(
-                *this, world_, worldView_, dt, tick_,
-                systemPreferredGrain(wave[k]),
-                systemPreferredWorkerCap(wave[k])));
+        // AUDIT §1.7 — one persistent SystemContextImpl per system,
+        // kept alive across ticks so the context object + its buffer/
+        // arena pools + every pooled CommandBuffer's capacity survive.
+        // A system appears in exactly one wave per tick, so indexing the
+        // pool by system index gives each wave slot its own reusable
+        // context. resetForReuse rebinds per-wave scalars; the stable
+        // engine references (world_/worldView_) are bound once at
+        // construction. `waveCtxs_[k]` is the context for `wave[k]`.
+        if (waveContextPool_.size() < systems_.size()) {
+            waveContextPool_.resize(systems_.size());
         }
+        waveCtxs_.clear();
+        waveCtxs_.reserve(wave.size());
+        for (std::size_t k = 0; k < wave.size(); ++k) {
+            auto& slot = waveContextPool_[wave[k]];
+            if (!slot) {
+                slot = std::make_unique<SystemContextImpl>(
+                    *this, world_, worldView_, dt, tick_,
+                    systemPreferredGrain(wave[k]),
+                    systemPreferredWorkerCap(wave[k]));
+            } else {
+                slot->resetForReuse(dt, tick_,
+                                    systemPreferredGrain(wave[k]),
+                                    systemPreferredWorkerCap(wave[k]));
+            }
+            waveCtxs_.push_back(slot.get());
+        }
+        auto& ctxs = waveCtxs_;
 
         // Pre-compute skip decisions for this wave. The result drives
         // both `update()` invocation and stats reporting.
