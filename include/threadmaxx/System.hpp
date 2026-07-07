@@ -16,8 +16,10 @@ namespace threadmaxx {
 /// §3.5 batch 12 — per-job scheduling priority for `parallelFor`.
 ///
 /// Higher-priority jobs are popped from a worker's own queue before
-/// lower-priority ones (LIFO within a priority class); cross-worker
-/// stealers also scan in priority order. Priorities are advisory:
+/// lower-priority ones; the owner pops the front of each priority
+/// deque, so within a priority class its own jobs run FIFO (in
+/// submission order). Cross-worker stealers steal from the back and
+/// also scan in priority order. Priorities are advisory:
 /// the engine's deterministic commit phase (run after a wave fully
 /// settles) is unaffected, so changing priorities never alters the
 /// world state — only when work runs.

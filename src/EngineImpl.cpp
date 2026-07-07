@@ -823,6 +823,11 @@ void EngineImpl::setStallTimeout(double seconds) noexcept {
 }
 
 void EngineImpl::startWatchdog_() {
+    // AUDIT §1.11 — never spawn the watchdog on an uninitialized or
+    // already-shut-down engine. A setStallTimeout(>0) call after
+    // shutdown() would otherwise start a background thread against dead
+    // engine state; initialize() re-arms a pre-armed timeout instead.
+    if (!initialized_) return;
     if (watchdog_.joinable()) return;  // already running
     watchdogRun_.store(true, std::memory_order_release);
     watchdog_ = std::thread(&EngineImpl::watchdogThreadFn_, this);
@@ -1017,6 +1022,12 @@ bool EngineImpl::initialize(IGame& game, Engine& publicEngine) {
 
     initialized_ = true;
     lastIterationTime_ = std::chrono::steady_clock::now();
+    // AUDIT §1.11 — if a stall timeout was armed before initialize()
+    // (startWatchdog_ refuses to spawn on an uninitialized engine), the
+    // watchdog starts now that the engine is live.
+    if (stallTimeoutSeconds_.load(std::memory_order_relaxed) > 0.0) {
+        startWatchdog_();
+    }
     return true;
 }
 
@@ -1192,13 +1203,13 @@ void EngineImpl::rebuildWaves() {
 
     std::vector<std::vector<std::size_t>> predecessors(N);
     std::vector<std::vector<std::size_t>> successors(N);
-    std::vector<bool> edgeIsTagOnly(0);
-    auto addEdge = [&](std::size_t from, std::size_t to, bool tagOnly) {
+    // AUDIT §1.12 — the former per-edge `edgeIsTagOnly` vector was built
+    // but never read (the cycle breaker re-derives droppability from the
+    // stuck system's own tag edges); deleted along with the `tagOnly`
+    // parameter that only fed it.
+    auto addEdge = [&](std::size_t from, std::size_t to) {
         predecessors[to].push_back(from);
         successors[from].push_back(to);
-        // Track whether the edge is tag-only (so the cycle breaker can
-        // distinguish droppable from non-droppable edges).
-        edgeIsTagOnly.push_back(tagOnly);
     };
     // Build edges. The (a, b) pair with a<b is iterated once; rw-conflict
     // produces a->b, tag-deps in either direction are checked.
@@ -1208,8 +1219,7 @@ void EngineImpl::rebuildWaves() {
             const bool rw = (a < b) && rwConflict(a, b);
             const bool tag = tagEdge(a, b);
             if (rw || tag) {
-                // If both rw and tag, the edge is NOT tag-only.
-                addEdge(a, b, /*tagOnly=*/!rw && tag);
+                addEdge(a, b);
             }
         }
     }
@@ -1284,7 +1294,6 @@ void EngineImpl::rebuildWaves() {
         systemWave_[i]      = w;
         systemDependsOn_[i] = predecessors[i];
     }
-    (void)edgeIsTagOnly;
 }
 
 // §3.9.4 batch 19 — peek at the entity's current archetype mask. Used
@@ -2534,6 +2543,10 @@ void EngineImpl::step() {
         // hash is the FNV-1a-64 offset basis (the "no commits"
         // sentinel). Keeps the field stable across pause windows.
         stats_.commitHash = 0xcbf29ce484222325ull;
+        // AUDIT §1.12 — a paused step commits nothing, so the commit
+        // breakdown must also read "did nothing"; without this
+        // lastCommitBreakdown() returned the pre-pause numbers.
+        commitBreakdown_ = CommitBreakdown{};
         return;
     }
 

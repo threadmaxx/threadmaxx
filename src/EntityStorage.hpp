@@ -212,12 +212,16 @@ private:
         std::uint32_t gen()     const noexcept { return generation.load(std::memory_order_relaxed); }
         bool          isAlive() const noexcept { return alive.load(std::memory_order_relaxed); }
         void          setAlive(bool a) noexcept { alive.store(a, std::memory_order_relaxed); }
-        // Bump generation, wrapping 0 -> 1 so a wrapped slot never reads
-        // as generation 0 (which `alive()` treats as never-valid). Also
-        // covers the AUDIT §1.12 wrap-to-1 note.
+        // Bump generation, skipping 0 so a wrapped slot never reads as
+        // generation 0 (which `alive()` treats as never-valid). The
+        // zero-check must run AFTER the increment: the hazard is
+        // 0xFFFFFFFF + 1 wrapping to 0 on the 2^32-th reuse of one slot
+        // (AUDIT §1.12); a pre-increment check would let exactly that
+        // value through. The fresh-slot case (initial generation 0) is
+        // covered incidentally — 0 + 1 == 1.
         std::uint32_t bumpGeneration() noexcept {
-            std::uint32_t g = generation.load(std::memory_order_relaxed);
-            g = (g == 0) ? 1u : g + 1u;
+            std::uint32_t g = generation.load(std::memory_order_relaxed) + 1u;
+            if (g == 0) g = 1u;
             generation.store(g, std::memory_order_relaxed);
             return g;
         }

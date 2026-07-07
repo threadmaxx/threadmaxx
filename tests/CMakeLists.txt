@@ -21,6 +21,7 @@ set(THREADMAXX_TESTS
     scratch_arena_test
     event_channel_test
     pause_timescale_test
+    audit_lifecycle_cleanup_test
     reserved_handle_test
     small_wins_test
     world_has_get_test

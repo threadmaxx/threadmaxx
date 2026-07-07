@@ -185,9 +185,11 @@ JobSystem::JobFn JobSystem::trySteal(std::uint32_t selfIdx) noexcept {
         if (!victim.mtx.try_lock()) continue;
         std::lock_guard<std::mutex> lk(victim.mtx, std::adopt_lock);
         // §3.5 batch 12: prefer higher-priority deques when stealing.
-        // We still steal from the back (oldest) of each deque to keep
-        // the producer-consumer contention pattern unchanged from
-        // batch 1's design.
+        // We steal from the back of each deque. AUDIT §1.12 — the owner
+        // pops the FRONT (oldest), so the back is the NEWEST job: the
+        // scheme is owner-FIFO / thief-LIFO. (An earlier comment here
+        // mislabeled the back as "oldest".) This keeps the producer-
+        // consumer contention pattern unchanged from batch 1's design.
         for (std::size_t pri = 0; pri < kJobPriorityLevels; ++pri) {
             auto& q = victim.queues[pri];
             if (q.empty()) continue;
@@ -258,9 +260,15 @@ void JobSystem::workerLoop(std::uint32_t selfIdx) {
                 if (popOwn(job)) fromOwn = true;
             }
             parkedCount_.fetch_sub(1, std::memory_order_acq_rel);
-            if (stopping_.load(std::memory_order_acquire) && !job &&
-                !self.hasWork()) {
-                return;
+            // AUDIT §1.11 — read hasWork() under the lock. The wait's
+            // lock scope closed above, so an unguarded queue read here
+            // races a concurrent submit()'s push_back. Benign under
+            // today's strict "stop then join, no submit during stop"
+            // ordering, but nothing asserts that; the lock makes it
+            // race-free regardless.
+            if (stopping_.load(std::memory_order_acquire) && !job) {
+                std::lock_guard<std::mutex> lk(self.mtx);
+                if (!self.hasWork()) return;
             }
             // If wakeSeq_ tripped but our own queue is still empty,
             // `job` stays null and we fall through to the top of the
