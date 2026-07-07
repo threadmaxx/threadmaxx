@@ -15,6 +15,43 @@ namespace threadmaxx::internal {
 
 class UserComponentRegistry;
 
+/// AUDIT D1 — single source of truth for the built-in **dense** components
+/// (the ones with per-entity POD storage in an @ref ArchetypeChunk). Every
+/// mechanical parallel-array site — the chunk's vector declarations and
+/// rule-of-five mirror lists, `reserveFirstChunk` / `reserveChunkRows`, and
+/// the `insert` / `removeSwapPop` / `migrate` / `migrateBatch` push/pop/swap/
+/// snapshot blocks — is generated from this one table. Adding a dense
+/// component means adding one line here (plus the commit `std::visit` arms,
+/// which carry per-type migration semantics and cannot be mechanically
+/// generated, and the setter/accessor recipe in CLAUDE.md). Forgetting a
+/// generated site is now a **compile error**, not silent state corruption.
+///
+/// `X(Type, member, param)`:
+///   - `Type`   — the POD component struct (also the `Component::` enum name),
+///   - `member` — the @ref ArchetypeChunk dense vector (e.g. `transforms`),
+///   - `param`  — the canonical token for a single value at a call site
+///                (the `insert` parameter name and the `migrate` snapshot
+///                local; kept uniform so the bodies macro-generate).
+///
+/// Tag-only components (`StaticTag` / `DisabledTag` / `DestroyedTag`) and
+/// `EntityStructural` have no dense storage and are intentionally absent.
+/// The order here is the canonical component order — it drives declaration
+/// order, initializer-list order (so `-Wreorder` stays clean), and the
+/// positional `insert` argument order.
+#define THREADMAXX_BUILTIN_DENSE_COMPONENTS(X) \
+    X(Transform,         transforms,      t)    \
+    X(Velocity,          velocities,      v)    \
+    X(RenderTag,         renderTags,      r)    \
+    X(UserData,          userData,        u)    \
+    X(Acceleration,      accelerations,   a)    \
+    X(Parent,            parents,         p)    \
+    X(Health,            healths,         hp)   \
+    X(Faction,           factions,        fac)  \
+    X(AnimationStateRef, animationStates, anim) \
+    X(PhysicsBodyRef,    physicsBodies,   phys) \
+    X(NavAgentRef,       navAgents,       nav)  \
+    X(BoundingVolume,    boundingVolumes, bv)
+
 /// One runtime-registered user component's slice of an
 /// @ref ArchetypeChunk. `bytes` is the contiguous packed dense array:
 /// `bytes.size() == row_count * stride`. The chunk's
@@ -62,18 +99,9 @@ struct ArchetypeChunk {
     ComponentSet                   mask{};
     std::vector<std::uint32_t>     denseToSlot;
     std::vector<EntityHandle>      entities;
-    std::vector<Transform>         transforms;
-    std::vector<Velocity>          velocities;
-    std::vector<RenderTag>         renderTags;
-    std::vector<UserData>          userData;
-    std::vector<Acceleration>      accelerations;
-    std::vector<Parent>            parents;
-    std::vector<Health>            healths;
-    std::vector<Faction>           factions;
-    std::vector<AnimationStateRef> animationStates;
-    std::vector<PhysicsBodyRef>    physicsBodies;
-    std::vector<NavAgentRef>       navAgents;
-    std::vector<BoundingVolume>    boundingVolumes;
+#define X(Type, member, param) std::vector<Type> member;
+    THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
+#undef X
     std::vector<ComponentSet>      masks;
 
     /// §3.1 batch 6b: user-registered dense columns, one per user-
@@ -122,18 +150,9 @@ struct ArchetypeChunk {
         : mask(o.mask),
           denseToSlot(o.denseToSlot),
           entities(o.entities),
-          transforms(o.transforms),
-          velocities(o.velocities),
-          renderTags(o.renderTags),
-          userData(o.userData),
-          accelerations(o.accelerations),
-          parents(o.parents),
-          healths(o.healths),
-          factions(o.factions),
-          animationStates(o.animationStates),
-          physicsBodies(o.physicsBodies),
-          navAgents(o.navAgents),
-          boundingVolumes(o.boundingVolumes),
+#define X(Type, member, param) member(o.member),
+          THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
+#undef X
           masks(o.masks),
           userColumns(o.userColumns),
           cachedHash(o.cachedHash),
@@ -142,18 +161,9 @@ struct ArchetypeChunk {
         : mask(o.mask),
           denseToSlot(std::move(o.denseToSlot)),
           entities(std::move(o.entities)),
-          transforms(std::move(o.transforms)),
-          velocities(std::move(o.velocities)),
-          renderTags(std::move(o.renderTags)),
-          userData(std::move(o.userData)),
-          accelerations(std::move(o.accelerations)),
-          parents(std::move(o.parents)),
-          healths(std::move(o.healths)),
-          factions(std::move(o.factions)),
-          animationStates(std::move(o.animationStates)),
-          physicsBodies(std::move(o.physicsBodies)),
-          navAgents(std::move(o.navAgents)),
-          boundingVolumes(std::move(o.boundingVolumes)),
+#define X(Type, member, param) member(std::move(o.member)),
+          THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
+#undef X
           masks(std::move(o.masks)),
           userColumns(std::move(o.userColumns)),
           cachedHash(o.cachedHash),
@@ -163,18 +173,9 @@ struct ArchetypeChunk {
         mask = o.mask;
         denseToSlot = o.denseToSlot;
         entities = o.entities;
-        transforms = o.transforms;
-        velocities = o.velocities;
-        renderTags = o.renderTags;
-        userData = o.userData;
-        accelerations = o.accelerations;
-        parents = o.parents;
-        healths = o.healths;
-        factions = o.factions;
-        animationStates = o.animationStates;
-        physicsBodies = o.physicsBodies;
-        navAgents = o.navAgents;
-        boundingVolumes = o.boundingVolumes;
+#define X(Type, member, param) member = o.member;
+        THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
+#undef X
         masks = o.masks;
         userColumns = o.userColumns;
         cachedHash = o.cachedHash;
@@ -187,18 +188,9 @@ struct ArchetypeChunk {
         mask = o.mask;
         denseToSlot = std::move(o.denseToSlot);
         entities = std::move(o.entities);
-        transforms = std::move(o.transforms);
-        velocities = std::move(o.velocities);
-        renderTags = std::move(o.renderTags);
-        userData = std::move(o.userData);
-        accelerations = std::move(o.accelerations);
-        parents = std::move(o.parents);
-        healths = std::move(o.healths);
-        factions = std::move(o.factions);
-        animationStates = std::move(o.animationStates);
-        physicsBodies = std::move(o.physicsBodies);
-        navAgents = std::move(o.navAgents);
-        boundingVolumes = std::move(o.boundingVolumes);
+#define X(Type, member, param) member = std::move(o.member);
+        THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
+#undef X
         masks = std::move(o.masks);
         userColumns = std::move(o.userColumns);
         cachedHash = o.cachedHash;

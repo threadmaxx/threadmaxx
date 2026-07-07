@@ -73,18 +73,9 @@ void ArchetypeTable::reserveFirstChunk(std::size_t n) {
     auto& c = chunks_.front();
     c.denseToSlot.reserve(n);
     c.entities.reserve(n);
-    c.transforms.reserve(n);
-    c.velocities.reserve(n);
-    c.renderTags.reserve(n);
-    c.userData.reserve(n);
-    c.accelerations.reserve(n);
-    c.parents.reserve(n);
-    c.healths.reserve(n);
-    c.factions.reserve(n);
-    c.animationStates.reserve(n);
-    c.physicsBodies.reserve(n);
-    c.navAgents.reserve(n);
-    c.boundingVolumes.reserve(n);
+#define X(Type, member, param) c.member.reserve(n);
+    THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
+#undef X
     c.masks.reserve(n);
 }
 
@@ -99,18 +90,9 @@ void ArchetypeTable::reserveChunkRows(ComponentSet dstMask, std::size_t extra) {
     // Only the component vectors whose bits are in the mask are
     // physically allocated; reserving the others is a no-op cost-wise
     // because they stay zero-sized.
-    if (dstMask.has(Component::Transform))          c.transforms.reserve(target);
-    if (dstMask.has(Component::Velocity))           c.velocities.reserve(target);
-    if (dstMask.has(Component::RenderTag))          c.renderTags.reserve(target);
-    if (dstMask.has(Component::UserData))           c.userData.reserve(target);
-    if (dstMask.has(Component::Acceleration))       c.accelerations.reserve(target);
-    if (dstMask.has(Component::Parent))             c.parents.reserve(target);
-    if (dstMask.has(Component::Health))             c.healths.reserve(target);
-    if (dstMask.has(Component::Faction))            c.factions.reserve(target);
-    if (dstMask.has(Component::AnimationStateRef))  c.animationStates.reserve(target);
-    if (dstMask.has(Component::PhysicsBodyRef))     c.physicsBodies.reserve(target);
-    if (dstMask.has(Component::NavAgentRef))        c.navAgents.reserve(target);
-    if (dstMask.has(Component::BoundingVolume))     c.boundingVolumes.reserve(target);
+#define X(Type, member, param) if (dstMask.has(Component::Type)) c.member.reserve(target);
+    THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
+#undef X
 }
 
 std::uint32_t ArchetypeTable::insert(std::uint32_t archetypeIndex,
@@ -133,18 +115,9 @@ std::uint32_t ArchetypeTable::insert(std::uint32_t archetypeIndex,
     c.denseToSlot.push_back(slotIndex);
     c.entities.push_back(handle);
     c.masks.push_back(c.mask);
-    if (c.mask.has(Component::Transform))         c.transforms.push_back(t);
-    if (c.mask.has(Component::Velocity))          c.velocities.push_back(v);
-    if (c.mask.has(Component::RenderTag))         c.renderTags.push_back(r);
-    if (c.mask.has(Component::UserData))          c.userData.push_back(u);
-    if (c.mask.has(Component::Acceleration))      c.accelerations.push_back(a);
-    if (c.mask.has(Component::Parent))            c.parents.push_back(p);
-    if (c.mask.has(Component::Health))            c.healths.push_back(hp);
-    if (c.mask.has(Component::Faction))           c.factions.push_back(fac);
-    if (c.mask.has(Component::AnimationStateRef)) c.animationStates.push_back(anim);
-    if (c.mask.has(Component::PhysicsBodyRef))    c.physicsBodies.push_back(phys);
-    if (c.mask.has(Component::NavAgentRef))       c.navAgents.push_back(nav);
-    if (c.mask.has(Component::BoundingVolume))    c.boundingVolumes.push_back(bv);
+#define X(Type, member, param) if (c.mask.has(Component::Type)) c.member.push_back(param);
+    THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
+#undef X
     // §3.1 batch 6b: each user column grows by `stride` zero-filled
     // bytes. The actual value (if any) is written separately — either
     // by migrate() copying the src bytes, or by the commit handler for
@@ -167,18 +140,9 @@ std::uint32_t ArchetypeTable::removeSwapPop(std::uint32_t archetypeIndex,
         c.entities    [row] = c.entities    [last];
         c.denseToSlot [row] = c.denseToSlot [last];
         c.masks       [row] = c.masks       [last];
-        if (c.mask.has(Component::Transform))         c.transforms     [row] = c.transforms     [last];
-        if (c.mask.has(Component::Velocity))          c.velocities     [row] = c.velocities     [last];
-        if (c.mask.has(Component::RenderTag))         c.renderTags     [row] = c.renderTags     [last];
-        if (c.mask.has(Component::UserData))          c.userData       [row] = c.userData       [last];
-        if (c.mask.has(Component::Acceleration))      c.accelerations  [row] = c.accelerations  [last];
-        if (c.mask.has(Component::Parent))            c.parents        [row] = c.parents        [last];
-        if (c.mask.has(Component::Health))            c.healths        [row] = c.healths        [last];
-        if (c.mask.has(Component::Faction))           c.factions       [row] = c.factions       [last];
-        if (c.mask.has(Component::AnimationStateRef)) c.animationStates[row] = c.animationStates[last];
-        if (c.mask.has(Component::PhysicsBodyRef))    c.physicsBodies  [row] = c.physicsBodies  [last];
-        if (c.mask.has(Component::NavAgentRef))       c.navAgents      [row] = c.navAgents      [last];
-        if (c.mask.has(Component::BoundingVolume))    c.boundingVolumes[row] = c.boundingVolumes[last];
+#define X(Type, member, param) if (c.mask.has(Component::Type)) c.member[row] = c.member[last];
+        THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
+#undef X
         // §3.1 batch 6b: same swap-and-pop for every user column.
         for (auto& col : c.userColumns) {
             std::memcpy(col.rowPtr(row), col.rowPtr(last), col.stride);
@@ -188,18 +152,9 @@ std::uint32_t ArchetypeTable::removeSwapPop(std::uint32_t archetypeIndex,
     c.entities.pop_back();
     c.denseToSlot.pop_back();
     c.masks.pop_back();
-    if (c.mask.has(Component::Transform))         c.transforms.pop_back();
-    if (c.mask.has(Component::Velocity))          c.velocities.pop_back();
-    if (c.mask.has(Component::RenderTag))         c.renderTags.pop_back();
-    if (c.mask.has(Component::UserData))          c.userData.pop_back();
-    if (c.mask.has(Component::Acceleration))      c.accelerations.pop_back();
-    if (c.mask.has(Component::Parent))            c.parents.pop_back();
-    if (c.mask.has(Component::Health))            c.healths.pop_back();
-    if (c.mask.has(Component::Faction))           c.factions.pop_back();
-    if (c.mask.has(Component::AnimationStateRef)) c.animationStates.pop_back();
-    if (c.mask.has(Component::PhysicsBodyRef))    c.physicsBodies.pop_back();
-    if (c.mask.has(Component::NavAgentRef))       c.navAgents.pop_back();
-    if (c.mask.has(Component::BoundingVolume))    c.boundingVolumes.pop_back();
+#define X(Type, member, param) if (c.mask.has(Component::Type)) c.member.pop_back();
+    THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
+#undef X
     for (auto& col : c.userColumns) {
         col.bytes.resize(col.bytes.size() - col.stride);
     }
@@ -223,18 +178,10 @@ ArchetypeTable::MigrationResult ArchetypeTable::migrate(
     // Snapshot every component value the source has — components the
     // destination DOESN'T carry are dropped, components the source
     // didn't carry are default-initialized.
-    Transform         t   = src.mask.has(Component::Transform)         ? src.transforms     [srcRow] : Transform{};
-    Velocity          v   = src.mask.has(Component::Velocity)          ? src.velocities     [srcRow] : Velocity{};
-    RenderTag         r   = src.mask.has(Component::RenderTag)         ? src.renderTags     [srcRow] : RenderTag{};
-    UserData          u   = src.mask.has(Component::UserData)          ? src.userData       [srcRow] : UserData{};
-    Acceleration      a   = src.mask.has(Component::Acceleration)      ? src.accelerations  [srcRow] : Acceleration{};
-    Parent            p   = src.mask.has(Component::Parent)            ? src.parents        [srcRow] : Parent{};
-    Health            hp  = src.mask.has(Component::Health)            ? src.healths        [srcRow] : Health{};
-    Faction           fac = src.mask.has(Component::Faction)           ? src.factions       [srcRow] : Faction{};
-    AnimationStateRef anim= src.mask.has(Component::AnimationStateRef) ? src.animationStates[srcRow] : AnimationStateRef{};
-    PhysicsBodyRef    phy = src.mask.has(Component::PhysicsBodyRef)    ? src.physicsBodies  [srcRow] : PhysicsBodyRef{};
-    NavAgentRef       nv  = src.mask.has(Component::NavAgentRef)       ? src.navAgents      [srcRow] : NavAgentRef{};
-    BoundingVolume    bv  = src.mask.has(Component::BoundingVolume)    ? src.boundingVolumes[srcRow] : BoundingVolume{};
+#define X(Type, member, param) \
+    const Type param = src.mask.has(Component::Type) ? src.member[srcRow] : Type{};
+    THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
+#undef X
 
     // §3.1 batch 6b: snapshot any user-column rows whose bit is also in
     // newMask. Bits the destination does not carry are dropped on the
@@ -255,7 +202,7 @@ ArchetypeTable::MigrationResult ArchetypeTable::migrate(
     }
 
     const std::uint32_t dstRow = insert(dstArch, handle, slotIdx,
-        t, v, r, u, a, p, hp, fac, anim, phy, nv, bv);
+        t, v, r, u, a, p, hp, fac, anim, phys, nav, bv);
     // Now write the carried user-column blobs into dst's new row.
     // chunks_[dstArch] is re-fetched because insert appended.
     {
@@ -372,18 +319,10 @@ std::uint32_t ArchetypeTable::migrateBatch(
         const EntityHandle handle = src.entities[srcRow];
         const std::uint32_t slotIdx = src.denseToSlot[srcRow];
 
-        const Transform         t   = src.mask.has(Component::Transform)         ? src.transforms     [srcRow] : Transform{};
-        const Velocity          v   = src.mask.has(Component::Velocity)          ? src.velocities     [srcRow] : Velocity{};
-        const RenderTag         r   = src.mask.has(Component::RenderTag)         ? src.renderTags     [srcRow] : RenderTag{};
-        const UserData          u   = src.mask.has(Component::UserData)          ? src.userData       [srcRow] : UserData{};
-        const Acceleration      a   = src.mask.has(Component::Acceleration)      ? src.accelerations  [srcRow] : Acceleration{};
-        const Parent            p   = src.mask.has(Component::Parent)            ? src.parents        [srcRow] : Parent{};
-        const Health            hp  = src.mask.has(Component::Health)            ? src.healths        [srcRow] : Health{};
-        const Faction           fac = src.mask.has(Component::Faction)           ? src.factions       [srcRow] : Faction{};
-        const AnimationStateRef anim= src.mask.has(Component::AnimationStateRef) ? src.animationStates[srcRow] : AnimationStateRef{};
-        const PhysicsBodyRef    phy = src.mask.has(Component::PhysicsBodyRef)    ? src.physicsBodies  [srcRow] : PhysicsBodyRef{};
-        const NavAgentRef       nv  = src.mask.has(Component::NavAgentRef)       ? src.navAgents      [srcRow] : NavAgentRef{};
-        const BoundingVolume    bv  = src.mask.has(Component::BoundingVolume)    ? src.boundingVolumes[srcRow] : BoundingVolume{};
+#define X(Type, member, param) \
+        const Type param = src.mask.has(Component::Type) ? src.member[srcRow] : Type{};
+        THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
+#undef X
 
         // Refresh the carry buffer. We reuse the storage across
         // iterations but truncate to the actual size each time.
@@ -398,7 +337,7 @@ std::uint32_t ArchetypeTable::migrateBatch(
         }
 
         const std::uint32_t dstRow = insert(dstArch, handle, slotIdx,
-            t, v, r, u, a, p, hp, fac, anim, phy, nv, bv);
+            t, v, r, u, a, p, hp, fac, anim, phys, nav, bv);
         auto& dst = chunks_[dstArch];
         for (const auto& uc : carries) {
             if (auto* col = dst.findUserColumn(uc.bit)) {
