@@ -102,7 +102,12 @@ struct ArchetypeChunk {
 #define X(Type, member, param) std::vector<Type> member;
     THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
 #undef X
-    std::vector<ComponentSet>      masks;
+    // AUDIT §2.1 — there is deliberately NO per-row `masks` vector: every
+    // row in a chunk shares the chunk's single `mask` by construction, so
+    // a parallel array of it was 8 B/entity of pure redundancy plus an
+    // extra parallel-array write in insert/removeSwapPop. `tryGetComponentMask`
+    // returns `&mask`; the stitched `componentMasks()` view is synthesized
+    // by fill.
 
     /// §3.1 batch 6b: user-registered dense columns, one per user-
     /// component bit in @c mask. Order is registration order — bits
@@ -153,7 +158,6 @@ struct ArchetypeChunk {
 #define X(Type, member, param) member(o.member),
           THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
 #undef X
-          masks(o.masks),
           userColumns(o.userColumns),
           cachedHash(o.cachedHash),
           hashDirty(o.hashDirty.load(std::memory_order_relaxed)) {}
@@ -164,7 +168,6 @@ struct ArchetypeChunk {
 #define X(Type, member, param) member(std::move(o.member)),
           THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
 #undef X
-          masks(std::move(o.masks)),
           userColumns(std::move(o.userColumns)),
           cachedHash(o.cachedHash),
           hashDirty(o.hashDirty.load(std::memory_order_relaxed)) {}
@@ -176,7 +179,6 @@ struct ArchetypeChunk {
 #define X(Type, member, param) member = o.member;
         THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
 #undef X
-        masks = o.masks;
         userColumns = o.userColumns;
         cachedHash = o.cachedHash;
         hashDirty.store(o.hashDirty.load(std::memory_order_relaxed),
@@ -191,7 +193,6 @@ struct ArchetypeChunk {
 #define X(Type, member, param) member = std::move(o.member);
         THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
 #undef X
-        masks = std::move(o.masks);
         userColumns = std::move(o.userColumns);
         cachedHash = o.cachedHash;
         hashDirty.store(o.hashDirty.load(std::memory_order_relaxed),

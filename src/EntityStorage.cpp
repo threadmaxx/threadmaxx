@@ -435,7 +435,9 @@ const ComponentSet* EntityStorage::tryGetComponentMask(EntityHandle h) const noe
     if (!alive(h)) return nullptr;
     const Slot& slot = slots_[h.index];
     const auto& c = table_.chunks()[slot.archetypeIndex];
-    return &c.masks[slot.row];
+    // AUDIT §2.1 — every row shares the chunk's single mask, so return
+    // it directly instead of indexing a redundant per-row vector.
+    return &c.mask;
 }
 
 // ---- stitched views ------------------------------------------------------
@@ -481,8 +483,10 @@ void EntityStorage::ensureStitched() const noexcept {
         if (n == 0) continue;
         std::copy(c.entities.begin(), c.entities.end(),
                   stitchedEntities_.begin() + static_cast<std::ptrdiff_t>(cursor));
-        std::copy(c.masks.begin(), c.masks.end(),
-                  stitchedMasks_.begin() + static_cast<std::ptrdiff_t>(cursor));
+        // AUDIT §2.1 — synthesize the per-entity mask view by filling the
+        // chunk's single mask across its rows (no per-row storage to copy).
+        std::fill_n(stitchedMasks_.begin() + static_cast<std::ptrdiff_t>(cursor),
+                    n, c.mask);
         // Per-component: if chunk carries it, copy values; otherwise
         // default-initialize the stitched slots so the legacy "parallel
         // arrays of size world.size()" contract still holds.

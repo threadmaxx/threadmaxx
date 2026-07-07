@@ -76,7 +76,6 @@ void ArchetypeTable::reserveFirstChunk(std::size_t n) {
 #define X(Type, member, param) c.member.reserve(n);
     THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
 #undef X
-    c.masks.reserve(n);
 }
 
 void ArchetypeTable::reserveChunkRows(ComponentSet dstMask, std::size_t extra) {
@@ -86,7 +85,6 @@ void ArchetypeTable::reserveChunkRows(ComponentSet dstMask, std::size_t extra) {
     const std::size_t target = c.entities.size() + extra;
     c.denseToSlot.reserve(target);
     c.entities.reserve(target);
-    c.masks.reserve(target);
     // Only the component vectors whose bits are in the mask are
     // physically allocated; reserving the others is a no-op cost-wise
     // because they stay zero-sized.
@@ -114,7 +112,6 @@ std::uint32_t ArchetypeTable::insert(std::uint32_t archetypeIndex,
     const auto row = static_cast<std::uint32_t>(c.entities.size());
     c.denseToSlot.push_back(slotIndex);
     c.entities.push_back(handle);
-    c.masks.push_back(c.mask);
 #define X(Type, member, param) if (c.mask.has(Component::Type)) c.member.push_back(param);
     THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
 #undef X
@@ -139,7 +136,6 @@ std::uint32_t ArchetypeTable::removeSwapPop(std::uint32_t archetypeIndex,
     if (row != last) {
         c.entities    [row] = c.entities    [last];
         c.denseToSlot [row] = c.denseToSlot [last];
-        c.masks       [row] = c.masks       [last];
 #define X(Type, member, param) if (c.mask.has(Component::Type)) c.member[row] = c.member[last];
         THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
 #undef X
@@ -151,7 +147,6 @@ std::uint32_t ArchetypeTable::removeSwapPop(std::uint32_t archetypeIndex,
     }
     c.entities.pop_back();
     c.denseToSlot.pop_back();
-    c.masks.pop_back();
 #define X(Type, member, param) if (c.mask.has(Component::Type)) c.member.pop_back();
     THREADMAXX_BUILTIN_DENSE_COMPONENTS(X)
 #undef X
