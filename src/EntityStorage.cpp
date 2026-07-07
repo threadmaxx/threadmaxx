@@ -146,8 +146,12 @@ bool EntityStorage::materializeReserved(EntityHandle h,
     slot.archetypeIndex = archIdx;
     slot.row            = row;
 
-    auto& tracked = reservedHandles_;
-    tracked.erase(std::remove(tracked.begin(), tracked.end(), h), tracked.end());
+    // AUDIT §2.2 — do NOT erase h from reservedHandles_ here. That was a
+    // linear scan per materialized spawn → O(N²) for the bulk pattern
+    // reserveEntityHandles + spawnBundleN encourages. The slot's
+    // `reserved = false` flag (set above) already marks this handle as
+    // consumed; discardAllReservations skips consumed/stale entries at
+    // step end, so leaving the handle in the list is harmless.
     markDirty();
     return true;
 }
@@ -155,7 +159,16 @@ bool EntityStorage::materializeReserved(EntityHandle h,
 void EntityStorage::discardAllReservations() noexcept {
     std::lock_guard<std::mutex> lk(reservationMtx_);
     for (auto h : reservedHandles_) {
+        if (h.index >= slots_.sizeAtomic()) continue;
         Slot& slot = slots_[h.index];
+        // AUDIT §2.2 — the list now also holds already-materialized and
+        // superseded handles (materializeReserved stopped erasing).
+        // Only reap entries that are STILL live reservations: skip a
+        // consumed slot (reserved cleared by materialize) or one whose
+        // generation moved on (destroyed, or re-reserved after a
+        // discard). Reaping a consumed slot would wrongly kill a live
+        // entity; reaping a superseded slot would double-free.
+        if (!slot.reserved || slot.gen() != h.generation) continue;
         slot.bumpGeneration();
         slot.reserved   = false;
         slot.setAlive(false);
