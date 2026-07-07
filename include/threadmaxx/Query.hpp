@@ -19,9 +19,12 @@ namespace threadmaxx {
 
 /// @file Query.hpp
 /// Helpers that turn the "grab dense spans, write parallelFor by hand"
-/// pattern into a one-liner. Every live entity has every built-in
-/// component (parallel dense arrays), so a query over a subset is
-/// really "iterate all entities, hand me these refs".
+/// pattern into a one-liner. Entities live in archetype chunks keyed by
+/// their per-entity `ComponentSet`; these helpers walk the `WorldView`'s
+/// chunk pointers, match the required mask once per chunk, and hand the
+/// callback dense refs for the rows of each matching chunk. (Historical
+/// note: the pre-archetype storage gave every entity every built-in
+/// component as parallel dense arrays — that is no longer the model.)
 ///
 /// Example:
 /// @code
@@ -201,7 +204,7 @@ void forEach(SystemContext& ctx, F&& fn, std::uint32_t grain = 0) {
 /// behavior is identical to the pre-batch-17 implementation; the
 /// callable still receives `(EntityHandle, const C0&, ..., CommandBuffer&)`.
 template <typename... Components, typename F>
-void forEachWith(SystemContext& ctx, F&& fn, std::uint32_t /*grain*/ = 0) {
+void forEachWith(SystemContext& ctx, F&& fn, std::uint32_t grain = 0) {
     static_assert(sizeof...(Components) > 0,
                   "forEachWith requires at least one required Component");
     constexpr ComponentSet required = detail::requiredMask<Components...>();
@@ -217,20 +220,18 @@ void forEachWith(SystemContext& ctx, F&& fn, std::uint32_t /*grain*/ = 0) {
     if (matching.empty()) return;
 
     const auto matchCount = static_cast<std::uint32_t>(matching.size());
-    // Copy the match list into a stable per-call vector so the worker
-    // lambda can capture it by value without dangling on the inline
-    // buffer's storage. The vector is allocated only once per call and
-    // is bounded by archetype count (typically a few dozen).
-    std::vector<std::size_t> matchIndices;
-    matchIndices.reserve(matchCount);
-    for (std::uint32_t k = 0; k < matchCount; ++k) matchIndices.push_back(matching[k]);
-
-    ctx.parallelFor(matchCount, /*grain*/ 1,
-        [chunks, matchIndices = std::move(matchIndices),
-         fn = std::forward<F>(fn)]
+    // AUDIT §2.4 — capture the match list BY VALUE. `ChunkMatchList` is
+    // small-buffer-optimized (inline array up to 32 chunks), so the
+    // common case copies into the lambda with ZERO heap allocation — the
+    // former per-call `matchIndices` vector paid one alloc every call.
+    // Only a >32-chunk world spills to the heap (same as before).
+    // `grain` is now honored (was silently ignored): 0 → one chunk per
+    // sub-job, else the caller's hint.
+    ctx.parallelFor(matchCount, grain == 0 ? 1u : grain,
+        [chunks, matching, fn = std::forward<F>(fn)]
         (Range r, CommandBuffer& cb) mutable {
             for (std::uint32_t k = r.begin; k < r.end; ++k) {
-                const auto* c = chunks[matchIndices[k]];
+                const auto* c = chunks[matching[k]];
                 const auto& entities = c->entities;
                 auto chunkSpans = std::make_tuple(
                     detail::getChunkSpan<Components>(*c)...);
