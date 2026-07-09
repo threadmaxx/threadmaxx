@@ -597,6 +597,26 @@ private:
             debugText.clear();
         }
     };
+    // AUDIT D3 — render-frame buffering is DELIBERATELY two buffers and
+    // synchronous. `buildRenderFrame` fills the back, publishes it with
+    // `frontIndex_.store(release)`, and `submitFrame` is called on the
+    // sim thread immediately after — the consumer always finishes before
+    // the sim reuses a buffer, so two buffers suffice and the atomic swap
+    // is a clean handoff point.
+    //
+    // Decision (evidence-driven): do NOT pre-build async infrastructure.
+    // There is no async renderer consumer today, so a 3-buffer ring +
+    // per-frame ownership/fence would add complexity with zero measurable
+    // benefit (nothing to benchmark it against) — a YAGNI violation.
+    //
+    // Async migration point, WHEN a real render thread lands: two buffers
+    // are NOT enough for an async consumer (the sim would reuse the buffer
+    // the renderer is still reading two frames later — a torn read). The
+    // change is (1) bump these arrays to 3, (2) track per-frame ownership
+    // so the sim only writes a buffer the consumer has released, and
+    // (3) add an acquire fence on the consumer side before it reads.
+    // `frontIndex_`'s release/acquire pair is already the correct handoff
+    // primitive to build that on. See doc/renderer_integration.md.
     std::array<HierarchicalRenderStorage, 2> renderFrameStorage_;
     std::array<RenderFrame, 2> renderFrames_;
     std::atomic<unsigned> frontIndex_{0};

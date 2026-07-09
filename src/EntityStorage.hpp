@@ -329,6 +329,23 @@ private:
     // accessor walks the archetype chunks and rebuilds. The cache is
     // mutable so const accessors can refresh it.
     //
+    // AUDIT D5 — decision: this cache (and the `World::transforms()` /
+    // `velocities()` / … legacy accessors it backs) is slated for
+    // deletion in a future MAJOR, superseded by chunk iteration
+    // (`forEachChunk` / `worldView`), which is measured ~2.6x faster
+    // (4.5 ms vs 11.6 ms/step at 100k on the integrate workload) and is
+    // the documented-preferred path. It is NOT `[[deprecated]]`-marked
+    // yet: that would break the `-Werror` example builds (boids / minimal
+    // still consume it) before they're migrated, and the removal is a
+    // breaking API change that must ride a MAJOR bump. Interim posture:
+    // keep it, but it's been de-risked — §2.3 made it lazy per-column
+    // (−31% for its readers), and the engine's hot internals (commit,
+    // buildRenderFrame, and the preferred `forEachChunk`/`forEachWith`
+    // query helpers) all walk chunks and never touch it. Remaining
+    // dependents to migrate before deletion: the `World::…()` legacy
+    // accessors, the legacy `forEach`/`detail::getSpan` helper path, and
+    // the boids/minimal examples.
+    //
     // §3.6 batch 13b — atomic so worker threads applying chunk-local
     // value-only commands (the sharded commit path) can flip the flag
     // without a data race. The store is `relaxed`: ordering across
