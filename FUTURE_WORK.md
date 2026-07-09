@@ -4292,3 +4292,27 @@ under real load. The §3 plan continues to treat the Vulkan
 reference renderer as an example, not a library dependency. That
 keeps the renderer-agnostic guarantee intact while still letting
 M4+ work target a real, modern API.
+
+## 12. Audit follow-ups (2026-07, AUDIT.md applied on branch `audit-and-fixes`)
+
+The 2026-07-06 full audit (`AUDIT.md`) was applied in its entirety — every
+do-now / do-next / refactor / cleanup item landed with a regression test and,
+where perf-motivated, a benchmark (see the per-commit evidence in `git log`).
+Three items were deliberately **deferred with documented decisions** rather
+than built speculatively; they are the audit's remaining open work:
+
+1. **D3 — async render-frame ring.** The 2-buffer synchronous handoff is
+   correct for today's synchronous `submitFrame`. When a real render thread
+   lands: 3 buffers + per-frame ownership + consumer acquire fence. The
+   exact migration point is documented at the buffer declaration in
+   `src/EngineImpl.hpp`.
+2. **D5 — delete the stitched legacy view (MAJOR).** De-risked (§2.3 made it
+   lazy per-column; core internals are chunk-only). Remaining dependents to
+   migrate first: `World::…()` legacy accessors, the legacy
+   `forEach`/`detail::getSpan` helper path, and the boids/minimal examples.
+   Then `[[deprecated]]` one MINOR before the MAJOR that removes it.
+3. **§10.4 — dedicated deep-dive audits of `threadmaxx_studio` (5.9k LOC)
+   and `threadmaxx_assets` (5.3k LOC).** The 2026-07 audit gave siblings a
+   targeted first-layer pass (deep on the untrusted-input decode surfaces,
+   which were fixed); these two are the largest siblings and the least
+   covered. Schedule before either sits on a shipping title's critical path.

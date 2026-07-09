@@ -44,6 +44,24 @@ That matches the roadmap’s boundary: audio is orthogonal to the backend, so it
 9. **Deterministic where possible.** Given the same input stream and timebase, the mix graph should be reproducible.
 10. **Game code owns policy.** Ducking rules, bus structure, and voice priorities stay configurable.
 
+### Threading & real-time safety (AUDIT §10.3)
+
+The mix graph (`AudioMixer`, `VoiceAllocator`, buses, DSP chains) is
+**single-thread-confined by contract**: it contains no internal mutexes or
+atomics, and all calls into one mixer instance must come from the same thread.
+That thread is whichever one the host dedicates to the audio pump — it must
+NOT be the sim thread or a shared `JobSystem` worker, because device
+`submit()` may block: the Pulse backend's `submit()` blocks the caller until
+the stream accepts the buffer (tens of ms on buffer-full is normal). A blocked
+sim/worker thread stalls the whole tick, so the supported pattern is a
+dedicated audio thread that owns the mixer and the device, fed by
+double-buffered/queued game-state snapshots.
+
+Real-time rules for callback-context code (device pull callbacks and anything
+on the audio thread's hot path): no locks, no allocation, no I/O, no
+unbounded loops — principle 5 above is a hard requirement there, not a
+guideline.
+
 ## 3. Package layout
 
 ```text id="g3r2qp"

@@ -7,7 +7,37 @@
 docs, build system, tests, benches, examples. Correctness, concurrency, API design, performance,
 security, modernization opportunities, doc drift, and strategic directions.
 
-**Status: IN PROGRESS** — sections are appended as each pass completes.
+**Status: CLOSED — 2026-07-09.** Every actionable finding was applied on
+branch `audit-and-fixes` (do-now correctness, do-next process, high-value
+refactors, cleanup — each with a regression test, and each perf item gated on
+a benchmark). Resolution map:
+
+| Finding(s) | Resolution commit |
+|---|---|
+| §1.1 [CRIT] wave-dispatch deadlock | `b3816b2` help-first `JobLatch::wait(pool)` |
+| §1.2 [CRIT] batch-migrate dup-handle corruption | `7119f86` |
+| §10.1/S1 [CRIT] network decoder remote-DoS | `a5ab3fc` |
+| §1.3 [HIGH] `slots_` realloc UAF + field race | `4b8a4d5` segmented `SlotStore` |
+| §1.4 [HIGH] scheduling default vs user bits | `5d44ce2` `allScheduling()` |
+| §1.5 [HIGH] resource dtor under registry mutex | `4a952ae` |
+| §5.1/S4 + §11/S2/S3 [HIGH] remaining unbounded decoders | `747896f` |
+| §7.1–7.3 CI / presets / test timeouts | `c21f7cd` |
+| D1 [DIR] X-macro component layer | `d495ee9` |
+| §1.7 [MED] per-tick allocation churn | `10d5b26` context/buffer pooling |
+| §1.11/§1.12 watchdog, gen-wrap, latch race, dead code | `d8bd8de` |
+| §1.10 [MED] EventChannel drain copies | `a07c3c3` |
+| §2.2 [MED] O(N²) `materializeReserved` | `d9c8130` (133× at N=256k) |
+| §2.1 [MED] redundant per-row `masks` | `3af0cd0` |
+| §1.8/§12 [MED] byte-at-a-time chunk hash | `d9fbf8f` **v1.4.0** (3.5× step; legacy path retired) |
+| §2.4 [MED] query-helper allocs / dead grain | `4b449b2` |
+| §2.3 [MED] all-or-nothing stitched cache | `c6a9b0e` lazy per-column (−31%) |
+| §1.12 scripted-skip scan + noexcept doc | `2232128` |
+| D3/D5 [DIR] render buffering / stitched deprecation | `629e9a8` decisions documented (deferred: async ring needs a consumer; deletion needs a MAJOR) |
+| §10.3/§10.4 sibling items (audio threading, physics determinism caveat, version matrix; simd cpuid confirmed safe) | closure commit (audio/physics DESIGN_NOTES + `COMPATIBILITY.md`) |
+
+Open follow-ups (tracked in `FUTURE_WORK.md` §12): D3 async ring when a render
+thread exists, D5 stitched-view removal at the next MAJOR, and dedicated
+deep-dive audits of `threadmaxx_studio` / `threadmaxx_assets` (§10.4).
 
 ---
 

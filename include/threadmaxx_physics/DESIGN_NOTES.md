@@ -13,7 +13,13 @@ It is for:
 * kinematic movement,
 * constraint setup,
 * physics-to-animation and physics-to-gameplay data flow,
-* deterministic replay hooks.
+* deterministic replay hooks — **same-binary / same-platform only** (AUDIT
+  §10.4): the Jolt backend is not cross-platform-deterministic by default
+  (Jolt documents this itself — FP contraction, SIMD width, and libm
+  differences diverge across compilers/architectures). This matches the
+  engine core's own stance for `WorldSnapshot` / `commitHash` (host-endian,
+  same-build comparisons). Do not build cross-platform lockstep on these
+  hooks without a fixed-point or cross-checked determinism layer.
 
 It is **not** for:
 
