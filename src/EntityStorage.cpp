@@ -5,10 +5,11 @@
 /// slot records the entity's (archetype, row) position in the
 /// @ref ArchetypeTable. Mutations (spawn/destroy/migrate) update the
 /// chunk and patch any slot whose row moved via swap-and-pop. The
-/// legacy flat dense views are reconstructed lazily — `ensureStitched`
-/// walks the chunks in creation order and rebuilds the cache; a single
-/// mutation marks `stitchedDirty_=true` and the next public accessor
-/// pays the rebuild.
+/// legacy flat dense views are reconstructed lazily and PER COLUMN
+/// (AUDIT §2.3) — `ensureGeometry` rebuilds the entity list / mask view /
+/// offset table when a mutation marks the geometry dirty, and each dense
+/// accessor's `ensureColumn` refills only its own column on demand; a
+/// reader of two views pays for two columns, not all twelve.
 ///
 /// Reservation lifecycle (§3.5) is unchanged:
 ///   reserveHandle    [workers, locked]    slot.reserved = true
@@ -210,7 +211,7 @@ EntityStorage::Location EntityStorage::locate(EntityHandle h) const noexcept {
 
 std::uint32_t EntityStorage::indexOf(EntityHandle h) const noexcept {
     if (!alive(h)) return kInvalidIndex;
-    ensureStitched();
+    ensureGeometry();
     const Slot& slot = slots_[h.index];
     if (slot.archetypeIndex >= archetypeStitchStart_.size()) return kInvalidIndex;
     return archetypeStitchStart_[slot.archetypeIndex] + slot.row;
@@ -327,7 +328,7 @@ Transform* EntityStorage::mutTransform(EntityHandle h) noexcept {
     const Slot& slot = slots_[h.index];
     auto& c = table_.chunks()[slot.archetypeIndex];
     if (!c.mask.has(Component::Transform)) return nullptr;
-    markDirty();
+    markColumnDirty(kColTransform);
     c.hashDirty.store(true, std::memory_order_relaxed);
     return &c.transforms[slot.row];
 }
@@ -336,7 +337,7 @@ Velocity* EntityStorage::mutVelocity(EntityHandle h) noexcept {
     const Slot& slot = slots_[h.index];
     auto& c = table_.chunks()[slot.archetypeIndex];
     if (!c.mask.has(Component::Velocity)) return nullptr;
-    markDirty();
+    markColumnDirty(kColVelocity);
     c.hashDirty.store(true, std::memory_order_relaxed);
     return &c.velocities[slot.row];
 }
@@ -345,7 +346,7 @@ RenderTag* EntityStorage::mutRenderTag(EntityHandle h) noexcept {
     const Slot& slot = slots_[h.index];
     auto& c = table_.chunks()[slot.archetypeIndex];
     if (!c.mask.has(Component::RenderTag)) return nullptr;
-    markDirty();
+    markColumnDirty(kColRenderTag);
     c.hashDirty.store(true, std::memory_order_relaxed);
     return &c.renderTags[slot.row];
 }
@@ -354,7 +355,7 @@ UserData* EntityStorage::mutUserData(EntityHandle h) noexcept {
     const Slot& slot = slots_[h.index];
     auto& c = table_.chunks()[slot.archetypeIndex];
     if (!c.mask.has(Component::UserData)) return nullptr;
-    markDirty();
+    markColumnDirty(kColUserData);
     c.hashDirty.store(true, std::memory_order_relaxed);
     return &c.userData[slot.row];
 }
@@ -363,7 +364,7 @@ Acceleration* EntityStorage::mutAcceleration(EntityHandle h) noexcept {
     const Slot& slot = slots_[h.index];
     auto& c = table_.chunks()[slot.archetypeIndex];
     if (!c.mask.has(Component::Acceleration)) return nullptr;
-    markDirty();
+    markColumnDirty(kColAcceleration);
     c.hashDirty.store(true, std::memory_order_relaxed);
     return &c.accelerations[slot.row];
 }
@@ -372,7 +373,7 @@ Parent* EntityStorage::mutParent(EntityHandle h) noexcept {
     const Slot& slot = slots_[h.index];
     auto& c = table_.chunks()[slot.archetypeIndex];
     if (!c.mask.has(Component::Parent)) return nullptr;
-    markDirty();
+    markColumnDirty(kColParent);
     c.hashDirty.store(true, std::memory_order_relaxed);
     return &c.parents[slot.row];
 }
@@ -381,7 +382,7 @@ Health* EntityStorage::mutHealth(EntityHandle h) noexcept {
     const Slot& slot = slots_[h.index];
     auto& c = table_.chunks()[slot.archetypeIndex];
     if (!c.mask.has(Component::Health)) return nullptr;
-    markDirty();
+    markColumnDirty(kColHealth);
     c.hashDirty.store(true, std::memory_order_relaxed);
     return &c.healths[slot.row];
 }
@@ -390,7 +391,7 @@ Faction* EntityStorage::mutFaction(EntityHandle h) noexcept {
     const Slot& slot = slots_[h.index];
     auto& c = table_.chunks()[slot.archetypeIndex];
     if (!c.mask.has(Component::Faction)) return nullptr;
-    markDirty();
+    markColumnDirty(kColFaction);
     c.hashDirty.store(true, std::memory_order_relaxed);
     return &c.factions[slot.row];
 }
@@ -399,7 +400,7 @@ AnimationStateRef* EntityStorage::mutAnimationStateRef(EntityHandle h) noexcept 
     const Slot& slot = slots_[h.index];
     auto& c = table_.chunks()[slot.archetypeIndex];
     if (!c.mask.has(Component::AnimationStateRef)) return nullptr;
-    markDirty();
+    markColumnDirty(kColAnimationStateRef);
     c.hashDirty.store(true, std::memory_order_relaxed);
     return &c.animationStates[slot.row];
 }
@@ -408,7 +409,7 @@ PhysicsBodyRef* EntityStorage::mutPhysicsBodyRef(EntityHandle h) noexcept {
     const Slot& slot = slots_[h.index];
     auto& c = table_.chunks()[slot.archetypeIndex];
     if (!c.mask.has(Component::PhysicsBodyRef)) return nullptr;
-    markDirty();
+    markColumnDirty(kColPhysicsBodyRef);
     c.hashDirty.store(true, std::memory_order_relaxed);
     return &c.physicsBodies[slot.row];
 }
@@ -417,7 +418,7 @@ NavAgentRef* EntityStorage::mutNavAgentRef(EntityHandle h) noexcept {
     const Slot& slot = slots_[h.index];
     auto& c = table_.chunks()[slot.archetypeIndex];
     if (!c.mask.has(Component::NavAgentRef)) return nullptr;
-    markDirty();
+    markColumnDirty(kColNavAgentRef);
     c.hashDirty.store(true, std::memory_order_relaxed);
     return &c.navAgents[slot.row];
 }
@@ -426,7 +427,7 @@ BoundingVolume* EntityStorage::mutBoundingVolume(EntityHandle h) noexcept {
     const Slot& slot = slots_[h.index];
     auto& c = table_.chunks()[slot.archetypeIndex];
     if (!c.mask.has(Component::BoundingVolume)) return nullptr;
-    markDirty();
+    markColumnDirty(kColBoundingVolume);
     c.hashDirty.store(true, std::memory_order_relaxed);
     return &c.boundingVolumes[slot.row];
 }
@@ -442,17 +443,18 @@ const ComponentSet* EntityStorage::tryGetComponentMask(EntityHandle h) const noe
 
 // ---- stitched views ------------------------------------------------------
 
-void EntityStorage::ensureStitched() const noexcept {
-    // Fast path: cache clean → no synchronization. The release in
-    // the publish-side store below ensures every cache update is
-    // visible by the time `stitchedDirty_` is observed as `false`.
-    if (!stitchedDirty_.load(std::memory_order_acquire)) return;
+void EntityStorage::ensureGeometry() const noexcept {
+    // Fast path: geometry clean → no synchronization. The release store
+    // below makes the rebuilt entity list / masks / offsets visible by
+    // the time the flag reads `false`.
+    if (!stitchedGeomDirty_.load(std::memory_order_acquire)) return;
 
-    // Slow path: serialize the rebuild so two workers hitting a
-    // dirty cache simultaneously don't both write into the
-    // stitched vectors. Double-checked under the mutex.
+    // Slow path: serialize the rebuild (double-checked). Only the entity
+    // list, the per-entity mask view, and the archetype offset table are
+    // built here — the 12 dense component columns are refilled lazily by
+    // ensureColumn() when their accessor is called (AUDIT §2.3).
     std::lock_guard<std::mutex> lk(stitchedMtx_);
-    if (!stitchedDirty_.load(std::memory_order_acquire)) return;
+    if (!stitchedGeomDirty_.load(std::memory_order_acquire)) return;
 
     const auto& chunks = table_.chunks();
     archetypeStitchStart_.assign(chunks.size(), 0);
@@ -461,20 +463,8 @@ void EntityStorage::ensureStitched() const noexcept {
         archetypeStitchStart_[i] = static_cast<std::uint32_t>(total);
         total += chunks[i].entities.size();
     }
-
+    stitchedTotal_ = total;
     stitchedEntities_.resize(total);
-    stitchedTransforms_.resize(total);
-    stitchedVelocities_.resize(total);
-    stitchedRenderTags_.resize(total);
-    stitchedUserData_.resize(total);
-    stitchedAccelerations_.resize(total);
-    stitchedParents_.resize(total);
-    stitchedHealths_.resize(total);
-    stitchedFactions_.resize(total);
-    stitchedAnimationStates_.resize(total);
-    stitchedPhysicsBodies_.resize(total);
-    stitchedNavAgents_.resize(total);
-    stitchedBoundingVolumes_.resize(total);
     stitchedMasks_.resize(total);
 
     std::size_t cursor = 0;
@@ -487,91 +477,96 @@ void EntityStorage::ensureStitched() const noexcept {
         // chunk's single mask across its rows (no per-row storage to copy).
         std::fill_n(stitchedMasks_.begin() + static_cast<std::ptrdiff_t>(cursor),
                     n, c.mask);
-        // Per-component: if chunk carries it, copy values; otherwise
-        // default-initialize the stitched slots so the legacy "parallel
-        // arrays of size world.size()" contract still holds.
-        auto fill = [&](auto& dst, auto src, bool present, auto defaultVal) {
-            using V = typename std::decay_t<decltype(defaultVal)>;
-            if (present) {
-                std::copy(src.begin(), src.end(),
-                          dst.begin() + static_cast<std::ptrdiff_t>(cursor));
-            } else {
-                std::fill(dst.begin() + static_cast<std::ptrdiff_t>(cursor),
-                          dst.begin() + static_cast<std::ptrdiff_t>(cursor + n),
-                          V{});
-            }
-        };
-        fill(stitchedTransforms_,      std::span<const Transform>(c.transforms),         c.mask.has(Component::Transform),         Transform{});
-        fill(stitchedVelocities_,      std::span<const Velocity>(c.velocities),          c.mask.has(Component::Velocity),          Velocity{});
-        fill(stitchedRenderTags_,      std::span<const RenderTag>(c.renderTags),         c.mask.has(Component::RenderTag),         RenderTag{});
-        fill(stitchedUserData_,        std::span<const UserData>(c.userData),            c.mask.has(Component::UserData),          UserData{});
-        fill(stitchedAccelerations_,   std::span<const Acceleration>(c.accelerations),   c.mask.has(Component::Acceleration),      Acceleration{});
-        fill(stitchedParents_,         std::span<const Parent>(c.parents),               c.mask.has(Component::Parent),            Parent{});
-        fill(stitchedHealths_,         std::span<const Health>(c.healths),               c.mask.has(Component::Health),            Health{});
-        fill(stitchedFactions_,        std::span<const Faction>(c.factions),             c.mask.has(Component::Faction),           Faction{});
-        fill(stitchedAnimationStates_, std::span<const AnimationStateRef>(c.animationStates), c.mask.has(Component::AnimationStateRef), AnimationStateRef{});
-        fill(stitchedPhysicsBodies_,   std::span<const PhysicsBodyRef>(c.physicsBodies), c.mask.has(Component::PhysicsBodyRef),    PhysicsBodyRef{});
-        fill(stitchedNavAgents_,       std::span<const NavAgentRef>(c.navAgents),        c.mask.has(Component::NavAgentRef),       NavAgentRef{});
-        fill(stitchedBoundingVolumes_, std::span<const BoundingVolume>(c.boundingVolumes), c.mask.has(Component::BoundingVolume),  BoundingVolume{});
         cursor += n;
     }
-    stitchedDirty_.store(false, std::memory_order_release);
+    stitchedGeomDirty_.store(false, std::memory_order_release);
+}
+
+template <typename T>
+void EntityStorage::ensureColumn(std::uint32_t colIdx, std::vector<T>& dst,
+                                 const std::vector<T> ArchetypeChunk::* member,
+                                 Component comp) const noexcept {
+    ensureGeometry();
+    const std::uint32_t bit = 1u << colIdx;
+    if ((stitchedColDirty_.load(std::memory_order_acquire) & bit) == 0) return;
+
+    std::lock_guard<std::mutex> lk(stitchedMtx_);
+    if ((stitchedColDirty_.load(std::memory_order_acquire) & bit) == 0) return;
+
+    dst.resize(stitchedTotal_);
+    std::size_t cursor = 0;
+    for (const auto& c : table_.chunks()) {
+        const std::size_t n = c.entities.size();
+        if (n == 0) continue;
+        // If the chunk carries the component, copy its dense values;
+        // otherwise default-fill so the legacy "parallel arrays of size
+        // world.size()" contract still holds for absent components.
+        if (c.mask.has(comp)) {
+            const auto& src = c.*member;
+            std::copy(src.begin(), src.end(),
+                      dst.begin() + static_cast<std::ptrdiff_t>(cursor));
+        } else {
+            std::fill_n(dst.begin() + static_cast<std::ptrdiff_t>(cursor), n, T{});
+        }
+        cursor += n;
+    }
+    stitchedColDirty_.fetch_and(~bit, std::memory_order_release);
 }
 
 std::span<const EntityHandle> EntityStorage::entities() const noexcept {
-    ensureStitched();
+    ensureGeometry();
     return {stitchedEntities_.data(), stitchedEntities_.size()};
 }
 std::span<const Transform> EntityStorage::transforms() const noexcept {
-    ensureStitched();
+    ensureColumn(kColTransform, stitchedTransforms_, &ArchetypeChunk::transforms, Component::Transform);
     return {stitchedTransforms_.data(), stitchedTransforms_.size()};
 }
 std::span<const Velocity> EntityStorage::velocities() const noexcept {
-    ensureStitched();
+    ensureColumn(kColVelocity, stitchedVelocities_, &ArchetypeChunk::velocities, Component::Velocity);
     return {stitchedVelocities_.data(), stitchedVelocities_.size()};
 }
 std::span<const RenderTag> EntityStorage::renderTags() const noexcept {
-    ensureStitched();
+    ensureColumn(kColRenderTag, stitchedRenderTags_, &ArchetypeChunk::renderTags, Component::RenderTag);
     return {stitchedRenderTags_.data(), stitchedRenderTags_.size()};
 }
 std::span<const UserData> EntityStorage::userData() const noexcept {
-    ensureStitched();
+    ensureColumn(kColUserData, stitchedUserData_, &ArchetypeChunk::userData, Component::UserData);
     return {stitchedUserData_.data(), stitchedUserData_.size()};
 }
 std::span<const Acceleration> EntityStorage::accelerations() const noexcept {
-    ensureStitched();
+    ensureColumn(kColAcceleration, stitchedAccelerations_, &ArchetypeChunk::accelerations, Component::Acceleration);
     return {stitchedAccelerations_.data(), stitchedAccelerations_.size()};
 }
 std::span<const Parent> EntityStorage::parents() const noexcept {
-    ensureStitched();
+    ensureColumn(kColParent, stitchedParents_, &ArchetypeChunk::parents, Component::Parent);
     return {stitchedParents_.data(), stitchedParents_.size()};
 }
 std::span<const Health> EntityStorage::healths() const noexcept {
-    ensureStitched();
+    ensureColumn(kColHealth, stitchedHealths_, &ArchetypeChunk::healths, Component::Health);
     return {stitchedHealths_.data(), stitchedHealths_.size()};
 }
 std::span<const Faction> EntityStorage::factions() const noexcept {
-    ensureStitched();
+    ensureColumn(kColFaction, stitchedFactions_, &ArchetypeChunk::factions, Component::Faction);
     return {stitchedFactions_.data(), stitchedFactions_.size()};
 }
 std::span<const AnimationStateRef> EntityStorage::animationStates() const noexcept {
-    ensureStitched();
+    ensureColumn(kColAnimationStateRef, stitchedAnimationStates_, &ArchetypeChunk::animationStates, Component::AnimationStateRef);
     return {stitchedAnimationStates_.data(), stitchedAnimationStates_.size()};
 }
 std::span<const PhysicsBodyRef> EntityStorage::physicsBodies() const noexcept {
-    ensureStitched();
+    ensureColumn(kColPhysicsBodyRef, stitchedPhysicsBodies_, &ArchetypeChunk::physicsBodies, Component::PhysicsBodyRef);
     return {stitchedPhysicsBodies_.data(), stitchedPhysicsBodies_.size()};
 }
 std::span<const NavAgentRef> EntityStorage::navAgents() const noexcept {
-    ensureStitched();
+    ensureColumn(kColNavAgentRef, stitchedNavAgents_, &ArchetypeChunk::navAgents, Component::NavAgentRef);
     return {stitchedNavAgents_.data(), stitchedNavAgents_.size()};
 }
 std::span<const BoundingVolume> EntityStorage::boundingVolumes() const noexcept {
-    ensureStitched();
+    ensureColumn(kColBoundingVolume, stitchedBoundingVolumes_, &ArchetypeChunk::boundingVolumes, Component::BoundingVolume);
     return {stitchedBoundingVolumes_.data(), stitchedBoundingVolumes_.size()};
 }
 std::span<const ComponentSet> EntityStorage::componentMasks() const noexcept {
-    ensureStitched();
+    ensureGeometry();
     return {stitchedMasks_.data(), stitchedMasks_.size()};
 }
 

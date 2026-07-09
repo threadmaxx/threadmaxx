@@ -342,7 +342,27 @@ private:
     // `stitchedMtx_` serializes the rebuild; the double-checked
     // pattern in `ensureStitched()` keeps the steady-state hit
     // (cache clean) lock-free via the atomic flag.
-    mutable std::atomic<bool>               stitchedDirty_{true};
+    // AUDIT §2.3 — the stitched cache is lazy PER COLUMN. `markDirty`
+    // (any mutation) flips the geometry-dirty flag AND marks every
+    // component column stale, but each column's dense array is only
+    // refilled when its accessor is actually called. A reader of
+    // `world.transforms()` + `velocities()` refills 2 columns; the old
+    // all-or-nothing `ensureStitched` refilled all 12 (default-filling
+    // ~10 unread arrays — a measured ~7 ms/tick at 100k entities, e.g. a
+    // ~6 MB `Parent` column nobody read). `stitchedGeomDirty_` guards the
+    // entity list / mask view / offset table; `stitchedColDirty_` is a
+    // 12-bit mask, one bit per dense component column.
+    enum StitchCol : std::uint32_t {
+        kColTransform = 0, kColVelocity, kColRenderTag, kColUserData,
+        kColAcceleration, kColParent, kColHealth, kColFaction,
+        kColAnimationStateRef, kColPhysicsBodyRef, kColNavAgentRef,
+        kColBoundingVolume, kStitchColCount
+    };
+    static constexpr std::uint32_t kAllColsDirty = (1u << kStitchColCount) - 1u;
+
+    mutable std::atomic<bool>               stitchedGeomDirty_{true};
+    mutable std::atomic<std::uint32_t>      stitchedColDirty_{kAllColsDirty};
+    mutable std::size_t                     stitchedTotal_{0};
     mutable std::mutex                      stitchedMtx_;
     mutable std::vector<EntityHandle>       stitchedEntities_;
     mutable std::vector<Transform>          stitchedTransforms_;
@@ -362,8 +382,31 @@ private:
     // indexOf to translate a slot's (arch, row) into a stitched index.
     mutable std::vector<std::uint32_t>      archetypeStitchStart_;
 
-    void markDirty() noexcept { stitchedDirty_.store(true, std::memory_order_relaxed); }
-    void ensureStitched() const noexcept;
+    // Full dirty: a STRUCTURAL change (spawn / destroy / migrate / mask
+    // change) may move entities between rows/archetypes, so the entity
+    // list, mask view, offsets, AND every column are stale.
+    void markDirty() noexcept {
+        stitchedGeomDirty_.store(true, std::memory_order_relaxed);
+        stitchedColDirty_.store(kAllColsDirty, std::memory_order_relaxed);
+    }
+    // AUDIT §2.3 — a VALUE-only setter (mut*) changes one column's bytes
+    // for an existing entity; the entity set / masks / offsets and every
+    // OTHER column stay valid. Dirty just this column, so a value-only
+    // tick never rebuilds the geometry or refills unrelated columns.
+    // (Any preceding mask change went through setMaskAndMigrate, which
+    // calls the full markDirty() before the value write.)
+    void markColumnDirty(std::uint32_t col) noexcept {
+        stitchedColDirty_.fetch_or(1u << col, std::memory_order_relaxed);
+    }
+    // AUDIT §2.3 — rebuild the entity list / mask view / offset table if
+    // the geometry is dirty (double-checked under stitchedMtx_).
+    void ensureGeometry() const noexcept;
+    // AUDIT §2.3 — refill one dense component column if its dirty bit is
+    // set. Calls ensureGeometry() first so sizes/offsets are current.
+    template <typename T>
+    void ensureColumn(std::uint32_t colIdx, std::vector<T>& dst,
+                      const std::vector<T> ArchetypeChunk::* member,
+                      Component comp) const noexcept;
 };
 
 } // namespace threadmaxx::internal
