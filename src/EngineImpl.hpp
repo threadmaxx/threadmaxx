@@ -637,8 +637,10 @@ private:
     double             tickBudgetSeconds_ = 0.0;   // 0 == no budget
     std::atomic<bool>  overBudget_{false};
     SkipPolicy         skipPolicy_ = SkipPolicy::Budget;
-    struct ScriptedSkip { std::uint64_t tick; std::string systemName; };
-    std::vector<ScriptedSkip> scriptedSkips_;
+    // AUDIT §1.12 — scripted skips indexed by tick so the per-wave skip
+    // check scans only THIS tick's skip list, not the whole replay log
+    // (was O(all scripted skips) per skippable system per tick).
+    std::unordered_map<std::uint64_t, std::vector<std::string>> scriptedSkipsByTick_;
 
 public:
     // §3.4 batch 11: per-system wave + predecessor snapshot. Parallel to

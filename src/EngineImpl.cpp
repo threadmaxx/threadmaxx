@@ -321,6 +321,14 @@ std::uint64_t hashChunkContent(const ArchetypeChunk& c) noexcept {
 // hash it post-apply (the value-vs-reserved spawn paths produce
 // distinguishable handles, which the hash must reflect).
 // `kInvalidEntity` for all other variants.
+//
+// AUDIT §1.12 — deliberately `noexcept` even though the spawn / migrate
+// paths it calls allocate (chunk vector growth). An allocation failure
+// therefore terminates rather than unwinds. That is the intended
+// contract for a game engine: OOM mid-commit leaves storage in a
+// partially-mutated, non-deterministic state that can't be safely
+// recovered, so fail-fast is preferable to a half-applied command
+// buffer. Callers must not rely on exception propagation from commit.
 EntityHandle applyCommandImpl(detail::Command& cmd,
                               EntityStorage& storage) noexcept {
     EntityHandle resultHandle = kInvalidEntity;
@@ -2519,8 +2527,11 @@ void EngineImpl::step() {
             const char* nm = systems_[sysIdx]->name();
             if (!nm) return {};
             const std::string_view view(nm);
-            for (const auto& s : scriptedSkips_) {
-                if (s.tick == tick_ && s.systemName == view) return "scripted";
+            if (auto it = scriptedSkipsByTick_.find(tick_);
+                it != scriptedSkipsByTick_.end()) {
+                for (const auto& n : it->second) {
+                    if (n == view) return "scripted";
+                }
             }
         }
         return {};
@@ -2944,11 +2955,11 @@ void EngineImpl::setTimeScale(double scale) noexcept {
 
 void EngineImpl::pushScriptedSkip(std::uint64_t tick,
                                   std::string_view systemName) {
-    scriptedSkips_.push_back(ScriptedSkip{tick, std::string(systemName)});
+    scriptedSkipsByTick_[tick].emplace_back(systemName);
 }
 
 void EngineImpl::clearScriptedSkips() noexcept {
-    scriptedSkips_.clear();
+    scriptedSkipsByTick_.clear();
 }
 
 void* EngineImpl::getEventChannelRaw(std::type_index type,
